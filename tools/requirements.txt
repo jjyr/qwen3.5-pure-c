@@ -1,0 +1,4 @@
+pytest
+safetensors
+torch
+transformers
