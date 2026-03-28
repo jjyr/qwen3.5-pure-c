@@ -153,7 +153,19 @@ qw35_status_t qw35_linear_attention_forward(
         const float *ba = proj_ba + token * proj_ba_rows;
         float *out_token = output + token * layer->hidden_size;
         float *core = (float *)calloc(value_dim, sizeof(float));
+        float *kv_mem = (float *)calloc(layer->value_head_dim, sizeof(float));
+        float *delta = (float *)calloc(layer->value_head_dim, sizeof(float));
         if (core == NULL) {
+            free(proj_qkvz);
+            free(proj_ba);
+            free(mixed_qkv_in);
+            free(mixed_qkv_out);
+            return QW35_ERR_INVALID_ARGUMENT;
+        }
+        if (kv_mem == NULL || delta == NULL) {
+            free(core);
+            free(kv_mem);
+            free(delta);
             free(proj_qkvz);
             free(proj_ba);
             free(mixed_qkv_in);
@@ -180,27 +192,25 @@ qw35_status_t qw35_linear_attention_forward(
                 }
             }
 
-            {
-                float kv_mem[16] = {0};
-                float delta[16] = {0};
-                for (vd = 0; vd < layer->value_head_dim; ++vd) {
-                    for (kd = 0; kd < layer->key_head_dim; ++kd) {
-                        kv_mem[vd] += state[kd * layer->value_head_dim + vd] * key[kd];
-                    }
-                    delta[vd] = (value[vd] - kv_mem[vd]) * beta;
-                }
-
+            memset(kv_mem, 0, layer->value_head_dim * sizeof(float));
+            memset(delta, 0, layer->value_head_dim * sizeof(float));
+            for (vd = 0; vd < layer->value_head_dim; ++vd) {
                 for (kd = 0; kd < layer->key_head_dim; ++kd) {
-                    for (vd = 0; vd < layer->value_head_dim; ++vd) {
-                        state[kd * layer->value_head_dim + vd] += key[kd] * delta[vd];
-                    }
+                    kv_mem[vd] += state[kd * layer->value_head_dim + vd] * key[kd];
                 }
+                delta[vd] = (value[vd] - kv_mem[vd]) * beta;
+            }
 
+            for (kd = 0; kd < layer->key_head_dim; ++kd) {
                 for (vd = 0; vd < layer->value_head_dim; ++vd) {
-                    for (kd = 0; kd < layer->key_head_dim; ++kd) {
-                        core[h * layer->value_head_dim + vd] +=
-                            state[kd * layer->value_head_dim + vd] * query[kd];
-                    }
+                    state[kd * layer->value_head_dim + vd] += key[kd] * delta[vd];
+                }
+            }
+
+            for (vd = 0; vd < layer->value_head_dim; ++vd) {
+                for (kd = 0; kd < layer->key_head_dim; ++kd) {
+                    core[h * layer->value_head_dim + vd] +=
+                        state[kd * layer->value_head_dim + vd] * query[kd];
                 }
             }
         }
@@ -214,6 +224,8 @@ qw35_status_t qw35_linear_attention_forward(
         }
 
         qw35_matvec_scalar(layer->out_proj, core, out_token, layer->hidden_size, value_dim);
+        free(delta);
+        free(kv_mem);
         free(core);
     }
 

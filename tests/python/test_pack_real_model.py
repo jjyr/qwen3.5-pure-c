@@ -1,4 +1,5 @@
 import subprocess
+from pathlib import Path
 
 
 def test_pack_real_model_smoke(tmp_path):
@@ -21,3 +22,4 @@ def test_pack_real_model_smoke(tmp_path):
     )
     assert result.returncode == 0
     assert out.exists()
+    assert Path(out).read_bytes()[:8] == (0x515733355041434B).to_bytes(8, "little")

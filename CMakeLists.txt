@@ -111,10 +111,20 @@ add_executable(test_tiny_model_decode
 )
 target_link_libraries(test_tiny_model_decode PRIVATE qw35)
 
+add_executable(test_session_history
+    tests/unit/test_session_history.c
+)
+target_link_libraries(test_session_history PRIVATE qw35)
+
 add_executable(test_sampler
     tests/unit/test_sampler.c
 )
 target_link_libraries(test_sampler PRIVATE qw35)
+
+add_executable(test_linear_attention_large_value_dim
+    tests/unit/test_linear_attention_large_value_dim.c
+)
+target_link_libraries(test_linear_attention_large_value_dim PRIVATE qw35)
 
 if(QW35_ENABLE_ACCELERATE AND APPLE)
     add_executable(test_backend_parity
@@ -142,7 +152,9 @@ add_test(NAME test_full_attention COMMAND test_full_attention)
 add_test(NAME test_linear_attention_prefill COMMAND test_linear_attention_prefill)
 add_test(NAME test_linear_attention_decode COMMAND test_linear_attention_decode)
 add_test(NAME test_tiny_model_decode COMMAND test_tiny_model_decode)
+add_test(NAME test_session_history COMMAND test_session_history)
 add_test(NAME test_sampler COMMAND test_sampler)
+add_test(NAME test_linear_attention_large_value_dim COMMAND test_linear_attention_large_value_dim)
 if(QW35_ENABLE_ACCELERATE AND APPLE)
     add_test(NAME test_backend_parity COMMAND test_backend_parity)
 endif()
@@ -162,7 +174,9 @@ set_tests_properties(
     test_full_attention
     test_linear_attention_prefill
     test_linear_attention_decode
+    test_linear_attention_large_value_dim
     test_tiny_model_decode
+    test_session_history
     test_sampler
     PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"

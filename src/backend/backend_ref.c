@@ -43,6 +43,7 @@ static qw35_status_t qw35_ref_rmsnorm(
     inv_rms = 1.0f / sqrtf(mean + eps);
 
     for (i = 0; i < n; ++i) {
+        /* Match Qwen3NextRMSNorm semantics: learned offset applied as (1 + weight). */
         out[i] = x[i] * inv_rms * (1.0f + weight[i]);
     }
 

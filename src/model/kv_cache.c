@@ -37,13 +37,23 @@ qw35_status_t qw35_kv_cache_append(
     if (cache->length >= cache->capacity) {
         size_t new_capacity = cache->capacity == 0U ? 1U : cache->capacity * 2U;
         size_t new_count = new_capacity * cache->num_key_value_heads * cache->head_dim;
-        float *new_key = (float *)realloc(cache->key, new_count * sizeof(float));
-        float *new_value = (float *)realloc(cache->value, new_count * sizeof(float));
+        float *new_key = (float *)malloc(new_count * sizeof(float));
+        float *new_value = (float *)malloc(new_count * sizeof(float));
         if (new_key == NULL || new_value == NULL) {
             free(new_key);
             free(new_value);
             return QW35_ERR_INVALID_ARGUMENT;
         }
+        memcpy(
+            new_key,
+            cache->key,
+            cache->capacity * cache->num_key_value_heads * cache->head_dim * sizeof(float));
+        memcpy(
+            new_value,
+            cache->value,
+            cache->capacity * cache->num_key_value_heads * cache->head_dim * sizeof(float));
+        free(cache->key);
+        free(cache->value);
         cache->key = new_key;
         cache->value = new_value;
         cache->capacity = new_capacity;

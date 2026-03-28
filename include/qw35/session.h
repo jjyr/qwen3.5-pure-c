@@ -11,6 +11,9 @@ extern "C" {
 typedef struct qw35_session_s {
     qw35_model_t model;
     qw35_tokenizer_t tokenizer;
+    int *history_ids;
+    size_t history_len;
+    size_t history_cap;
     int last_token;
     int has_last_token;
 } qw35_session_t;

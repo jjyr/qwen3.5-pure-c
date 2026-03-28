@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import struct
 from pathlib import Path
 from typing import Optional
 
@@ -92,7 +93,9 @@ def main() -> int:
         for idx, token in enumerate(inverse_vocab):
             lines.append(f"token {idx}\t{token}")
 
-        Path(args.out).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        payload = ("\n".join(lines) + "\n").encode("utf-8")
+        header = struct.pack("<QQQQ", 0x515733355041434B, 1, 0, 1)
+        Path(args.out).write_bytes(header + payload)
 
     return 0
 

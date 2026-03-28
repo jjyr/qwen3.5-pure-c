@@ -20,6 +20,7 @@ qw35_status_t qw35_rmsnorm_f32(
     inv_rms = 1.0f / sqrtf(mean + eps);
 
     for (i = 0; i < n; ++i) {
+        /* Qwen3NextRMSNorm stores a zero-initialized offset and applies (1 + weight). */
         out[i] = x[i] * inv_rms * (1.0f + weight[i]);
     }
 

@@ -1,4 +1,5 @@
 #include "qw35/model.h"
+#include "qw35/pack.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,30 +38,15 @@ static char *qw35_dup_string_model(const char *src) {
     return dst;
 }
 
-qw35_status_t qw35_model_load_tiny(
-    const char *path,
+static qw35_status_t qw35_model_load_tiny_stream(
+    FILE *fp,
     qw35_model_t *model,
     qw35_tokenizer_t *tokenizer) {
-    FILE *fp;
     char line[4096];
 
-    if (path == NULL || model == NULL || tokenizer == NULL) {
-        return QW35_ERR_INVALID_ARGUMENT;
-    }
-
-    memset(model, 0, sizeof(*model));
-    memset(tokenizer, 0, sizeof(*tokenizer));
-
-    fp = fopen(path, "rb");
-    if (fp == NULL) {
-        return QW35_ERR_INVALID_ARGUMENT;
-    }
-
     if (fgets(line, sizeof(line), fp) == NULL || strncmp(line, "QW35TINY1", 9) != 0) {
-        fclose(fp);
         return QW35_ERR_INVALID_ARGUMENT;
     }
-
     while (fgets(line, sizeof(line), fp) != NULL) {
         if (sscanf(line, "vocab_size %zu", &model->vocab_size) == 1) {
             continue;
@@ -107,14 +93,61 @@ qw35_status_t qw35_model_load_tiny(
             }
             *tab = '\0';
             id = strtoul(line + 6, NULL, 10);
+            if (id >= model->vocab_size) {
+                fclose(fp);
+                qw35_tokenizer_free(tokenizer);
+                qw35_model_free(model);
+                return QW35_ERR_INVALID_ARGUMENT;
+            }
             ++tab;
             tab[strcspn(tab, "\r\n")] = '\0';
             tokenizer->tokens[id] = qw35_dup_string_model(tab);
+            if (tokenizer->tokens[id] == NULL) {
+                fclose(fp);
+                qw35_tokenizer_free(tokenizer);
+                qw35_model_free(model);
+                return QW35_ERR_INVALID_ARGUMENT;
+            }
         }
     }
 
-    fclose(fp);
+    if (model->embedding == NULL || model->lm_head == NULL || tokenizer->tokens == NULL) {
+        qw35_tokenizer_free(tokenizer);
+        qw35_model_free(model);
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
     return QW35_OK;
+}
+
+qw35_status_t qw35_model_load_tiny(
+    const char *path,
+    qw35_model_t *model,
+    qw35_tokenizer_t *tokenizer) {
+    FILE *fp;
+    qw35_pack_header_t header = {0};
+    qw35_status_t status;
+
+    if (path == NULL || model == NULL || tokenizer == NULL) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    memset(model, 0, sizeof(*model));
+    memset(tokenizer, 0, sizeof(*tokenizer));
+
+    fp = fopen(path, "rb");
+    if (fp == NULL) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    if (fread(&header, sizeof(header), 1, fp) == 1 && header.magic == QW35_PACK_MAGIC) {
+        status = qw35_model_load_tiny_stream(fp, model, tokenizer);
+    } else {
+        rewind(fp);
+        status = qw35_model_load_tiny_stream(fp, model, tokenizer);
+    }
+
+    fclose(fp);
+    return status;
 }
 
 void qw35_model_free(qw35_model_t *model) {
