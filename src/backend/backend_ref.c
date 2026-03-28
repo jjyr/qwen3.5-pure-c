@@ -120,3 +120,9 @@ void qw35_backend_init_ref(qw35_backend_t *backend) {
     backend->ops.softmax_f32 = qw35_ref_softmax;
     backend->ops.rope_apply_f32 = qw35_ref_rope_apply;
 }
+
+#ifndef QW35_BUILD_METAL
+bool qw35_backend_metal_available(void) {
+    return false;
+}
+#endif

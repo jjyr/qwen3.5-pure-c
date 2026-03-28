@@ -9,6 +9,10 @@ set(CMAKE_C_EXTENSIONS OFF)
 option(QW35_ENABLE_ACCELERATE "Enable Apple Accelerate backend" ON)
 option(QW35_ENABLE_METAL "Enable Metal backend bridge" OFF)
 
+if(QW35_ENABLE_METAL AND APPLE)
+    enable_language(OBJCXX)
+endif()
+
 include(CTest)
 
 add_library(qw35 STATIC
@@ -34,6 +38,12 @@ target_include_directories(qw35 PUBLIC include)
 if(QW35_ENABLE_ACCELERATE AND APPLE)
     target_sources(qw35 PRIVATE src/backend/backend_accelerate.c)
     target_link_libraries(qw35 PRIVATE "-framework Accelerate")
+endif()
+
+if(QW35_ENABLE_METAL AND APPLE)
+    target_sources(qw35 PRIVATE src/backend/backend_metal.mm)
+    target_compile_definitions(qw35 PRIVATE QW35_BUILD_METAL=1)
+    target_link_libraries(qw35 PRIVATE "-framework Metal")
 endif()
 
 add_executable(qw35_cli
@@ -113,6 +123,13 @@ if(QW35_ENABLE_ACCELERATE AND APPLE)
     target_link_libraries(test_backend_parity PRIVATE qw35)
 endif()
 
+if(QW35_ENABLE_METAL AND APPLE)
+    add_executable(test_metal_backend_smoke
+        tests/unit/test_metal_backend_smoke.c
+    )
+    target_link_libraries(test_metal_backend_smoke PRIVATE qw35)
+endif()
+
 add_test(NAME test_public_api COMMAND test_public_api)
 add_test(NAME test_model_config COMMAND test_model_config)
 add_test(NAME test_pack_reader COMMAND test_pack_reader)
@@ -128,6 +145,9 @@ add_test(NAME test_tiny_model_decode COMMAND test_tiny_model_decode)
 add_test(NAME test_sampler COMMAND test_sampler)
 if(QW35_ENABLE_ACCELERATE AND APPLE)
     add_test(NAME test_backend_parity COMMAND test_backend_parity)
+endif()
+if(QW35_ENABLE_METAL AND APPLE)
+    add_test(NAME test_metal_backend_smoke COMMAND test_metal_backend_smoke)
 endif()
 
 set_tests_properties(
@@ -151,6 +171,13 @@ set_tests_properties(
 if(QW35_ENABLE_ACCELERATE AND APPLE)
     set_tests_properties(
         test_backend_parity
+        PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    )
+endif()
+if(QW35_ENABLE_METAL AND APPLE)
+    set_tests_properties(
+        test_metal_backend_smoke
         PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     )

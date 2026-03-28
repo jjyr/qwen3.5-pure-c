@@ -70,7 +70,3 @@ qw35_status_t qw35_backend_parity_check(void) {
 
     return QW35_OK;
 }
-
-bool qw35_backend_metal_available(void) {
-    return false;
-}
