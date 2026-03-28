@@ -1,0 +1,28 @@
+#ifndef QW35_SESSION_H
+#define QW35_SESSION_H
+
+#include "qw35/model.h"
+#include "qw35/tokenizer.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct qw35_session_s {
+    qw35_model_t model;
+    qw35_tokenizer_t tokenizer;
+    int last_token;
+    int has_last_token;
+} qw35_session_t;
+
+qw35_status_t qw35_session_open(const char *model_path, qw35_session_t *out);
+qw35_status_t qw35_session_prefill_ids(qw35_session_t *session, const int *ids, size_t count);
+qw35_status_t qw35_session_prefill_text(qw35_session_t *session, const char *text);
+int qw35_session_decode_next(qw35_session_t *session);
+void qw35_session_close(qw35_session_t *session);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

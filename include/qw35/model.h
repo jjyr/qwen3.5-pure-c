@@ -3,6 +3,7 @@
 
 #include "qw35/cache.h"
 #include "qw35/qw35.h"
+#include "qw35/tokenizer.h"
 
 #include <stddef.h>
 
@@ -53,6 +54,13 @@ typedef struct qw35_linear_attention_layer_s {
     const float *out_proj;
 } qw35_linear_attention_layer_t;
 
+typedef struct qw35_model_s {
+    size_t vocab_size;
+    size_t hidden_size;
+    float *embedding;
+    float *lm_head;
+} qw35_model_t;
+
 qw35_status_t qw35_rmsnorm_f32(
     const float *x, const float *weight, size_t n, float eps, float *out);
 qw35_status_t qw35_apply_rope_f32(
@@ -70,6 +78,12 @@ qw35_status_t qw35_linear_attention_forward(
     qw35_linear_cache_t *cache,
     const float *input,
     float *output);
+qw35_status_t qw35_model_load_tiny(
+    const char *path,
+    qw35_model_t *model,
+    qw35_tokenizer_t *tokenizer);
+void qw35_model_free(qw35_model_t *model);
+int qw35_model_decode_next(const qw35_model_t *model, int token_id);
 
 #ifdef __cplusplus
 }

@@ -1,0 +1,9 @@
+QW35TINY1
+vocab_size 4
+hidden_size 2
+embedding 8 0 0 1 0 0 1 1 1
+lm_head 8 0 0 0 0 2 0 0 1
+token 0	<unk>
+token 1	hello
+token 2	world
+token 3	!

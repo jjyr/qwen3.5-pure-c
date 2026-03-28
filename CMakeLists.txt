@@ -17,10 +17,12 @@ add_library(qw35 STATIC
     src/model/kv_cache.c
     src/model/linear_attention.c
     src/model/mlp.c
+    src/model/model.c
     src/model/model_config.c
     src/model/rmsnorm.c
     src/model/rope.c
     src/runtime/pack_reader.c
+    src/runtime/session.c
     src/runtime/tokenizer.c
 )
 target_include_directories(qw35 PUBLIC include)
@@ -85,6 +87,11 @@ add_executable(test_linear_attention_decode
 )
 target_link_libraries(test_linear_attention_decode PRIVATE qw35)
 
+add_executable(test_tiny_model_decode
+    tests/unit/test_tiny_model_decode.c
+)
+target_link_libraries(test_tiny_model_decode PRIVATE qw35)
+
 add_test(NAME test_public_api COMMAND test_public_api)
 add_test(NAME test_model_config COMMAND test_model_config)
 add_test(NAME test_pack_reader COMMAND test_pack_reader)
@@ -96,6 +103,7 @@ add_test(NAME test_mlp COMMAND test_mlp)
 add_test(NAME test_full_attention COMMAND test_full_attention)
 add_test(NAME test_linear_attention_prefill COMMAND test_linear_attention_prefill)
 add_test(NAME test_linear_attention_decode COMMAND test_linear_attention_decode)
+add_test(NAME test_tiny_model_decode COMMAND test_tiny_model_decode)
 
 set_tests_properties(
     test_public_api
@@ -109,6 +117,7 @@ set_tests_properties(
     test_full_attention
     test_linear_attention_prefill
     test_linear_attention_decode
+    test_tiny_model_decode
     PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
