@@ -44,51 +44,44 @@ static int qw35_find_token_id(const qw35_tokenizer_t *tok, const char *piece) {
     return 0;
 }
 
-qw35_status_t qw35_tokenizer_load(const char *path, qw35_tokenizer_t *out) {
-    FILE *fp;
-    char line[4096];
+static qw35_status_t qw35_tokenizer_parse_text(char *text, qw35_tokenizer_t *out) {
+    char *saveptr = NULL;
+    char *line = NULL;
     uint32_t i;
 
-    if (path == NULL || out == NULL) {
+    if (text == NULL || out == NULL) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
     memset(out, 0, sizeof(*out));
 
-    fp = fopen(path, "rb");
-    if (fp == NULL) {
-        return QW35_ERR_INVALID_ARGUMENT;
-    }
-
-    if (fgets(line, sizeof(line), fp) == NULL) {
-        fclose(fp);
+    line = strtok_r(text, "\n", &saveptr);
+    if (line == NULL) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
     qw35_strip_newline(line);
     if (strcmp(line, "QW35TOK1") != 0) {
-        fclose(fp);
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
-    if (fgets(line, sizeof(line), fp) == NULL ||
+    line = strtok_r(NULL, "\n", &saveptr);
+    if (line == NULL ||
         sscanf(line, "vocab_size %u", &out->vocab_size) != 1) {
-        fclose(fp);
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
-    if (fgets(line, sizeof(line), fp) == NULL ||
+    line = strtok_r(NULL, "\n", &saveptr);
+    if (line == NULL ||
         sscanf(line, "merge_count %u", &out->merge_count) != 1) {
-        fclose(fp);
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
     out->tokens = (char **)calloc(out->vocab_size, sizeof(char *));
     if (out->tokens == NULL) {
-        fclose(fp);
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
-    while (fgets(line, sizeof(line), fp) != NULL) {
+    while ((line = strtok_r(NULL, "\n", &saveptr)) != NULL) {
         char *tab;
         unsigned int id;
 
@@ -102,20 +95,16 @@ qw35_status_t qw35_tokenizer_load(const char *path, qw35_tokenizer_t *out) {
         ++tab;
         id = (unsigned int)strtoul(line, NULL, 10);
         if (id >= out->vocab_size) {
-            fclose(fp);
             qw35_tokenizer_free(out);
             return QW35_ERR_INVALID_ARGUMENT;
         }
 
         out->tokens[id] = qw35_dup_string(tab);
         if (out->tokens[id] == NULL) {
-            fclose(fp);
             qw35_tokenizer_free(out);
             return QW35_ERR_INVALID_ARGUMENT;
         }
     }
-
-    fclose(fp);
 
     for (i = 0; i < out->vocab_size; ++i) {
         if (out->tokens[i] == NULL) {
@@ -128,6 +117,66 @@ qw35_status_t qw35_tokenizer_load(const char *path, qw35_tokenizer_t *out) {
     }
 
     return QW35_OK;
+}
+
+qw35_status_t qw35_tokenizer_load_blob(
+    const void *data, size_t size, qw35_tokenizer_t *out) {
+    char *text;
+    qw35_status_t status;
+
+    if (data == NULL || size == 0U || out == NULL) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    text = (char *)calloc(size + 1U, sizeof(char));
+    if (text == NULL) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    memcpy(text, data, size);
+    status = qw35_tokenizer_parse_text(text, out);
+    free(text);
+    return status;
+}
+
+qw35_status_t qw35_tokenizer_load(const char *path, qw35_tokenizer_t *out) {
+    FILE *fp;
+    long size;
+    char *data;
+    qw35_status_t status;
+
+    if (path == NULL || out == NULL) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    fp = fopen(path, "rb");
+    if (fp == NULL) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    size = ftell(fp);
+    if (size <= 0 || fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    data = (char *)calloc((size_t)size + 1U, sizeof(char));
+    if (data == NULL) {
+        fclose(fp);
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (fread(data, (size_t)size, 1, fp) != 1) {
+        fclose(fp);
+        free(data);
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    fclose(fp);
+
+    status = qw35_tokenizer_parse_text(data, out);
+    free(data);
+    return status;
 }
 
 qw35_status_t qw35_tokenizer_encode(

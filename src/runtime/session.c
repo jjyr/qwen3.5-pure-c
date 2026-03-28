@@ -1,4 +1,5 @@
 #include "qw35/session.h"
+#include "qw35/sampler.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -40,6 +41,10 @@ qw35_status_t qw35_session_prefill_ids(qw35_session_t *session, const int *ids, 
     }
 
     if (qw35_session_reserve(session, count) != QW35_OK) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    if (qw35_model_forward(&session->model, session, ids, count) != QW35_OK) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
@@ -106,26 +111,46 @@ qw35_status_t qw35_session_prefill_text(qw35_session_t *session, const char *tex
 int qw35_session_decode_next(qw35_session_t *session) {
     int next_token;
 
-    if (session == NULL || !session->has_last_token) {
+    if (session == NULL || !session->has_logits) {
         return -1;
     }
 
-    next_token = qw35_model_decode_next(&session->model, session->last_token);
-    if (next_token >= 0) {
-        if (qw35_session_reserve(session, 1U) == QW35_OK) {
-            session->history_ids[session->history_len++] = next_token;
-        }
-        session->last_token = next_token;
+    next_token = qw35_sample_greedy(session->last_logits, session->last_logits_count);
+    if (next_token < 0 || qw35_session_reserve(session, 1U) != QW35_OK) {
+        return -1;
     }
+
+    if (qw35_model_forward(&session->model, session, &next_token, 1U) != QW35_OK) {
+        return -1;
+    }
+
+    session->history_ids[session->history_len++] = next_token;
+    session->last_token = next_token;
+    session->has_last_token = 1;
     return next_token;
 }
 
 void qw35_session_close(qw35_session_t *session) {
+    size_t i;
+
     if (session == NULL) {
         return;
     }
+    if (session->full_caches != NULL) {
+        for (i = 0; i < session->model.config.num_hidden_layers; ++i) {
+            qw35_kv_cache_free(&session->full_caches[i]);
+        }
+    }
+    if (session->linear_caches != NULL) {
+        for (i = 0; i < session->model.config.num_hidden_layers; ++i) {
+            qw35_linear_cache_free(&session->linear_caches[i]);
+        }
+    }
     qw35_model_free(&session->model);
     qw35_tokenizer_free(&session->tokenizer);
+    free(session->full_caches);
+    free(session->linear_caches);
+    free(session->last_logits);
     free(session->history_ids);
     memset(session, 0, sizeof(*session));
 }

@@ -8,9 +8,24 @@
 
 ## Model Formats
 
-- `QW35PACK` is the planned general-purpose packed format for larger checkpoints.
-- `QW35TINY1` is the current synthetic integration format used to exercise `session_open -> prefill -> decode`.
-- `QW35TOK1` is the tokenizer asset format used by the runtime tokenizer loader.
+- `QW35PACK` is the active sectioned binary pack format.
+  - metadata section: serialized model config and layer schedule
+  - tensor table section: fixed-width tensor descriptors with names, dtype, rank, dims, and data offsets
+  - tensor data section: packed float tensors
+  - tokenizer section: embedded `QW35TOK1` blob
+  - chat template section: flattened JSON payload
+- `QW35TINY1` remains a legacy synthetic text format for older unit tests.
+- `QW35TOK1` is the tokenizer asset format used both on disk and inside `QW35PACK`.
+
+## Execution Pipeline
+
+- `session_open` loads a pack, resolves tensor pointers, and materializes packed decoder layer descriptors.
+- `session_prefill_*` tokenizes input, runs the prompt through the packed runtime, updates cache state, and stores logits for the next token.
+- `session_decode_next` samples from stored logits, feeds the sampled token back through the model, and refreshes the decode state for the next step.
+- The packed executor currently supports:
+  - zero-layer packs
+  - packed full-attention decoder layers with residual + MLP shell
+  - packed linear-attention decoder layers through the same session state machinery
 
 ## Cache Layout
 

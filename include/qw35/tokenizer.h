@@ -17,6 +17,8 @@ typedef struct qw35_tokenizer_s {
 } qw35_tokenizer_t;
 
 qw35_status_t qw35_tokenizer_load(const char *path, qw35_tokenizer_t *out);
+qw35_status_t qw35_tokenizer_load_blob(
+    const void *data, size_t size, qw35_tokenizer_t *out);
 qw35_status_t qw35_tokenizer_encode(
     const qw35_tokenizer_t *tok,
     const char *text,

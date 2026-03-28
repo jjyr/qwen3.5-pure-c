@@ -5,10 +5,12 @@ Pure C runtime experiments for Qwen3.5-style text inference on Apple Silicon.
 ## Current Status
 
 - Pure C public runtime and minimal CLI
-- Synthetic `QW35TINY1` integration format for end-to-end testing
-- `QW35TOK1` tokenizer format and toy tokenizer loader
+- Sectioned `QW35PACK` binary loader with metadata, tensor table, tensor data, tokenizer, and chat-template sections
+- Packed runtime execution path that can prefill prompts, maintain decode state, and step through packed decoder layers
+- Legacy `QW35TINY1` fixture support retained for older synthetic tests
+- `QW35TOK1` tokenizer format and embedded tokenizer-section loader
 - Reference, `Accelerate`, and thin `Metal` backend entry points
-- Per-layer kernels for gated full-attention and gated linear-attention in small test configurations
+- Per-layer kernels for gated full-attention and gated linear-attention, plus packed full-layer decode coverage
 
 ## Build
 

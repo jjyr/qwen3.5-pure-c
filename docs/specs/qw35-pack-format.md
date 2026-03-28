@@ -39,23 +39,51 @@ The initial section kinds are:
 
 ## Metadata Section
 
-Contains the serialized model configuration:
+Contains a fixed-width `qw35_pack_metadata_t` payload:
 
-- hidden size and intermediate size
-- layer schedule
-- RoPE settings
-- special token ids
-- cache-related flags
+```text
+uint32_t vocab_size
+uint32_t hidden_size
+uint32_t intermediate_size
+uint32_t num_hidden_layers
+uint32_t num_attention_heads
+uint32_t num_key_value_heads
+uint32_t head_dim
+uint32_t linear_num_key_heads
+uint32_t linear_num_value_heads
+uint32_t linear_key_head_dim
+uint32_t linear_value_head_dim
+uint32_t linear_conv_kernel_dim
+uint32_t full_attention_interval
+uint32_t max_position_embeddings
+float    partial_rotary_factor
+uint32_t tie_word_embeddings
+uint32_t attn_output_gate
+uint32_t mamba_ssm_fp32
+uint32_t bos_token_id
+uint32_t eos_token_id
+uint32_t pad_token_id
+uint32_t unk_token_id
+uint32_t reserved[8]
+uint32_t layer_types[64]
+```
 
 ## Tensor Table
 
-Each tensor record stores:
+Each tensor record stores a fixed-width `qw35_pack_tensor_entry_t`:
 
-- tensor name offset and length
-- dtype
-- rank
-- dimensions
-- data offset into the tensor data section
+```text
+char     name[64]
+uint32_t dtype
+uint32_t rank
+uint64_t dims[4]
+uint64_t data_offset
+uint64_t data_size
+```
+
+Current dtype support:
+
+- `1`: `float32`
 
 ## Tensor Data
 
@@ -65,17 +93,13 @@ Each tensor record stores:
 
 ## Tokenizer Section
 
-Contains:
-
-- vocabulary entries
-- merge ranks
-- special token map
+Contains the plain `QW35TOK1` tokenizer blob. The runtime can load the same tokenizer layout either from a standalone `.qw35tok` file or from this embedded section.
 
 ## Chat Template Section
 
-Contains a flattened runtime-friendly template representation:
+Contains a flattened JSON payload with:
 
-- static prefix and suffix strings
-- generation prompt marker
-- EOS token list
-
+- `chat_template`
+- `eos_token`
+- `added_tokens_decoder`
+- `add_generation_prompt`

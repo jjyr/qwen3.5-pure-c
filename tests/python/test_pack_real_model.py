@@ -1,5 +1,6 @@
 import subprocess
 from pathlib import Path
+import struct
 
 
 def test_pack_real_model_smoke(tmp_path):
@@ -22,4 +23,17 @@ def test_pack_real_model_smoke(tmp_path):
     )
     assert result.returncode == 0
     assert out.exists()
-    assert Path(out).read_bytes()[:8] == (0x515733355041434B).to_bytes(8, "little")
+    raw = Path(out).read_bytes()
+    magic, version, tensor_count, section_count = struct.unpack_from("<QQQQ", raw, 0)
+    assert magic == 0x515733355041434B
+    assert version == 1
+    assert tensor_count >= 2
+    assert section_count >= 4
+    kinds = [
+        struct.unpack_from("<I", raw, 32 + i * 24)[0]
+        for i in range(section_count)
+    ]
+    assert 1 in kinds
+    assert 2 in kinds
+    assert 3 in kinds
+    assert 4 in kinds

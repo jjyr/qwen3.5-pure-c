@@ -11,11 +11,17 @@ extern "C" {
 typedef struct qw35_session_s {
     qw35_model_t model;
     qw35_tokenizer_t tokenizer;
+    qw35_kv_cache_t *full_caches;
+    qw35_linear_cache_t *linear_caches;
+    float *last_logits;
+    size_t last_logits_count;
+    size_t position;
     int *history_ids;
     size_t history_len;
     size_t history_cap;
     int last_token;
     int has_last_token;
+    int has_logits;
 } qw35_session_t;
 
 qw35_status_t qw35_session_open(const char *model_path, qw35_session_t *out);

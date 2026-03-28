@@ -2,6 +2,8 @@
 #define QW35_MODEL_H
 
 #include "qw35/cache.h"
+#include "qw35/model_config.h"
+#include "qw35/pack.h"
 #include "qw35/qw35.h"
 #include "qw35/tokenizer.h"
 
@@ -10,6 +12,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+typedef struct qw35_session_s qw35_session_t;
 
 typedef struct qw35_mlp_layer_s {
     size_t input_dim;
@@ -54,11 +58,24 @@ typedef struct qw35_linear_attention_layer_s {
     const float *out_proj;
 } qw35_linear_attention_layer_t;
 
+typedef struct qw35_decoder_layer_s {
+    qw35_layer_type_t type;
+    const float *attn_norm_weight;
+    const float *mlp_norm_weight;
+    qw35_full_attention_layer_t full_attention;
+    qw35_linear_attention_layer_t linear_attention;
+    qw35_mlp_layer_t mlp;
+} qw35_decoder_layer_t;
+
 typedef struct qw35_model_s {
+    qw35_pack_file_t pack;
+    qw35_model_config_t config;
     size_t vocab_size;
     size_t hidden_size;
-    float *embedding;
-    float *lm_head;
+    const float *embedding;
+    const float *final_norm_weight;
+    const float *lm_head;
+    qw35_decoder_layer_t *layers;
 } qw35_model_t;
 
 qw35_status_t qw35_rmsnorm_f32(
@@ -82,6 +99,11 @@ qw35_status_t qw35_model_load_tiny(
     const char *path,
     qw35_model_t *model,
     qw35_tokenizer_t *tokenizer);
+qw35_status_t qw35_model_forward(
+    const qw35_model_t *model,
+    qw35_session_t *session,
+    const int *ids,
+    size_t count);
 void qw35_model_free(qw35_model_t *model);
 int qw35_model_decode_next(const qw35_model_t *model, int token_id);
 

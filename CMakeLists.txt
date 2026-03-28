@@ -111,6 +111,16 @@ add_executable(test_tiny_model_decode
 )
 target_link_libraries(test_tiny_model_decode PRIVATE qw35)
 
+add_executable(test_packed_runtime_decode
+    tests/unit/test_packed_runtime_decode.c
+)
+target_link_libraries(test_packed_runtime_decode PRIVATE qw35)
+
+add_executable(test_packed_full_layer_decode
+    tests/unit/test_packed_full_layer_decode.c
+)
+target_link_libraries(test_packed_full_layer_decode PRIVATE qw35)
+
 add_executable(test_session_history
     tests/unit/test_session_history.c
 )
@@ -152,6 +162,8 @@ add_test(NAME test_full_attention COMMAND test_full_attention)
 add_test(NAME test_linear_attention_prefill COMMAND test_linear_attention_prefill)
 add_test(NAME test_linear_attention_decode COMMAND test_linear_attention_decode)
 add_test(NAME test_tiny_model_decode COMMAND test_tiny_model_decode)
+add_test(NAME test_packed_runtime_decode COMMAND test_packed_runtime_decode)
+add_test(NAME test_packed_full_layer_decode COMMAND test_packed_full_layer_decode)
 add_test(NAME test_session_history COMMAND test_session_history)
 add_test(NAME test_sampler COMMAND test_sampler)
 add_test(NAME test_linear_attention_large_value_dim COMMAND test_linear_attention_large_value_dim)
@@ -176,6 +188,8 @@ set_tests_properties(
     test_linear_attention_decode
     test_linear_attention_large_value_dim
     test_tiny_model_decode
+    test_packed_runtime_decode
+    test_packed_full_layer_decode
     test_session_history
     test_sampler
     PROPERTIES
