@@ -22,6 +22,7 @@ add_library(qw35 STATIC
     src/model/rmsnorm.c
     src/model/rope.c
     src/runtime/pack_reader.c
+    src/runtime/sampler.c
     src/runtime/session.c
     src/runtime/tokenizer.c
 )
@@ -92,6 +93,11 @@ add_executable(test_tiny_model_decode
 )
 target_link_libraries(test_tiny_model_decode PRIVATE qw35)
 
+add_executable(test_sampler
+    tests/unit/test_sampler.c
+)
+target_link_libraries(test_sampler PRIVATE qw35)
+
 add_test(NAME test_public_api COMMAND test_public_api)
 add_test(NAME test_model_config COMMAND test_model_config)
 add_test(NAME test_pack_reader COMMAND test_pack_reader)
@@ -104,6 +110,7 @@ add_test(NAME test_full_attention COMMAND test_full_attention)
 add_test(NAME test_linear_attention_prefill COMMAND test_linear_attention_prefill)
 add_test(NAME test_linear_attention_decode COMMAND test_linear_attention_decode)
 add_test(NAME test_tiny_model_decode COMMAND test_tiny_model_decode)
+add_test(NAME test_sampler COMMAND test_sampler)
 
 set_tests_properties(
     test_public_api
@@ -118,6 +125,7 @@ set_tests_properties(
     test_linear_attention_prefill
     test_linear_attention_decode
     test_tiny_model_decode
+    test_sampler
     PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )

@@ -9,11 +9,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--hf-dir", help="Path to a local Hugging Face model directory.")
     parser.add_argument("--out", help="Output qw35 pack path.")
     parser.add_argument("--out-dir", help="Output directory for generated artifacts.")
+    parser.add_argument("--chat-meta-out", help="Optional JSON file for flattened chat metadata.")
     parser.add_argument("--text-only", action="store_true", help="Export only text model assets.")
     return parser
 
 
-def export_tokenizer(hf_dir: Path, out_dir: Path) -> None:
+def export_tokenizer(hf_dir: Path, out_dir: Path, chat_meta_out: Path | None = None) -> None:
     vocab_path = hf_dir / "vocab.json"
     merges_path = hf_dir / "merges.txt"
     tokenizer_cfg_path = hf_dir / "tokenizer_config.json"
@@ -45,11 +46,13 @@ def export_tokenizer(hf_dir: Path, out_dir: Path) -> None:
 
     if tokenizer_cfg_path.exists():
         cfg = json.loads(tokenizer_cfg_path.read_text())
-        meta_path = out_dir / "tokenizer_meta.json"
         meta = {
             "special_tokens_map": cfg.get("added_tokens_decoder", {}),
             "chat_template": cfg.get("chat_template", ""),
+            "eos_token": cfg.get("eos_token"),
+            "add_generation_prompt": True,
         }
+        meta_path = chat_meta_out or (out_dir / "tokenizer_meta.json")
         meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
 
@@ -58,7 +61,11 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.hf_dir and args.out_dir:
-        export_tokenizer(Path(args.hf_dir), Path(args.out_dir))
+        export_tokenizer(
+            Path(args.hf_dir),
+            Path(args.out_dir),
+            Path(args.chat_meta_out) if args.chat_meta_out else None,
+        )
 
     return 0
 
