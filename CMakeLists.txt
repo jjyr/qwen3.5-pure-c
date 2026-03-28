@@ -6,6 +6,9 @@ set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
+option(QW35_ENABLE_ACCELERATE "Enable Apple Accelerate backend" ON)
+option(QW35_ENABLE_METAL "Enable Metal backend bridge" OFF)
+
 include(CTest)
 
 add_library(qw35 STATIC
@@ -27,6 +30,11 @@ add_library(qw35 STATIC
     src/runtime/tokenizer.c
 )
 target_include_directories(qw35 PUBLIC include)
+
+if(QW35_ENABLE_ACCELERATE AND APPLE)
+    target_sources(qw35 PRIVATE src/backend/backend_accelerate.c)
+    target_link_libraries(qw35 PRIVATE "-framework Accelerate")
+endif()
 
 add_executable(qw35_cli
     src/cli/main.c
@@ -98,6 +106,13 @@ add_executable(test_sampler
 )
 target_link_libraries(test_sampler PRIVATE qw35)
 
+if(QW35_ENABLE_ACCELERATE AND APPLE)
+    add_executable(test_backend_parity
+        tests/unit/test_backend_parity.c
+    )
+    target_link_libraries(test_backend_parity PRIVATE qw35)
+endif()
+
 add_test(NAME test_public_api COMMAND test_public_api)
 add_test(NAME test_model_config COMMAND test_model_config)
 add_test(NAME test_pack_reader COMMAND test_pack_reader)
@@ -111,6 +126,9 @@ add_test(NAME test_linear_attention_prefill COMMAND test_linear_attention_prefil
 add_test(NAME test_linear_attention_decode COMMAND test_linear_attention_decode)
 add_test(NAME test_tiny_model_decode COMMAND test_tiny_model_decode)
 add_test(NAME test_sampler COMMAND test_sampler)
+if(QW35_ENABLE_ACCELERATE AND APPLE)
+    add_test(NAME test_backend_parity COMMAND test_backend_parity)
+endif()
 
 set_tests_properties(
     test_public_api
@@ -129,3 +147,11 @@ set_tests_properties(
     PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
+
+if(QW35_ENABLE_ACCELERATE AND APPLE)
+    set_tests_properties(
+        test_backend_parity
+        PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    )
+endif()

@@ -3,6 +3,7 @@
 
 #include "qw35/qw35.h"
 
+#include <stdbool.h>
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -33,6 +34,10 @@ typedef struct qw35_backend_s {
 
 float qw35_ref_dot_f32(const float *x, const float *y, size_t n);
 void qw35_backend_init_ref(qw35_backend_t *backend);
+void qw35_backend_init_accelerate(qw35_backend_t *backend);
+bool qw35_backend_accelerate_available(void);
+qw35_status_t qw35_backend_parity_check(void);
+bool qw35_backend_metal_available(void);
 
 #ifdef __cplusplus
 }

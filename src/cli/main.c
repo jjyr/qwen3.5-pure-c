@@ -1,3 +1,4 @@
+#include "qw35/backend.h"
 #include "qw35/qw35.h"
 #include "qw35/session.h"
 
@@ -9,6 +10,7 @@ static void qw35_print_help(void) {
     puts("qw35_cli");
     puts("  --model <path>");
     puts("  --prompt <text>");
+    puts("  --backend <name>");
     puts("  --system <text>");
     puts("  --max-new-tokens <n>");
     puts("  --temperature <f>");
@@ -20,6 +22,7 @@ static void qw35_print_help(void) {
 int main(int argc, char **argv) {
     const char *model_path = NULL;
     const char *prompt = "";
+    const char *backend_name = "ref";
     int max_new_tokens = 1;
     int i;
 
@@ -34,6 +37,10 @@ int main(int argc, char **argv) {
         }
         if (strcmp(argv[i], "--prompt") == 0 && i + 1 < argc) {
             prompt = argv[++i];
+            continue;
+        }
+        if (strcmp(argv[i], "--backend") == 0 && i + 1 < argc) {
+            backend_name = argv[++i];
             continue;
         }
         if (strcmp(argv[i], "--max-new-tokens") == 0 && i + 1 < argc) {
@@ -54,6 +61,10 @@ int main(int argc, char **argv) {
 
     if (model_path == NULL) {
         fprintf(stderr, "missing --model\n");
+        return 1;
+    }
+    if (strcmp(backend_name, "accelerate") == 0 && !qw35_backend_accelerate_available()) {
+        fprintf(stderr, "accelerate backend unavailable\n");
         return 1;
     }
 
