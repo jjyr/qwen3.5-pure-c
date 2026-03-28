@@ -1,0 +1,5 @@
+{
+  "eos_token": "!",
+  "chat_template": "{{ messages }}",
+  "added_tokens_decoder": {}
+}

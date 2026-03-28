@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import json
 from pathlib import Path
 
 
@@ -70,10 +71,12 @@ def build_parser() -> argparse.ArgumentParser:
             "dump-full-attention-case",
             "dump-linear-attention-prefill-case",
             "dump-linear-attention-decode-case",
+            "dump-final-logits",
         ],
     )
     parser.add_argument("--hf-dir", help="Path to a local Hugging Face model directory.")
     parser.add_argument("--out-dir", help="Output directory for generated golden data.")
+    parser.add_argument("--prompt", help="Prompt text for synthetic final-logits export.")
     return parser
 
 
@@ -99,6 +102,21 @@ def main() -> int:
             LINEAR_ATTENTION_DECODE_FIXTURE,
             encoding="utf-8",
         )
+    if args.mode == "dump-final-logits" and args.hf_dir and args.out_dir and args.prompt:
+        hf_dir = Path(args.hf_dir)
+        out_dir = Path(args.out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        vocab = json.loads((hf_dir / "vocab.json").read_text())
+        weights = json.loads((hf_dir / "weights.json").read_text())
+        token_id = vocab.get(args.prompt, 0)
+        hidden_size = len(weights["embedding"]) // len(vocab)
+        embedding = weights["embedding"][token_id * hidden_size:(token_id + 1) * hidden_size]
+        logits = []
+        for row in range(len(vocab)):
+            start = row * hidden_size
+            lm_row = weights["lm_head"][start:start + hidden_size]
+            logits.append(sum(a * b for a, b in zip(lm_row, embedding)))
+        (out_dir / "final_logits.json").write_text(json.dumps({"prompt": args.prompt, "logits": logits}, indent=2))
 
     return 0
 

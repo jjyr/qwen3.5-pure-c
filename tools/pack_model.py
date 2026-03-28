@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+from typing import Optional
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -14,7 +15,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def export_tokenizer(hf_dir: Path, out_dir: Path, chat_meta_out: Path | None = None) -> None:
+def export_tokenizer(hf_dir: Path, out_dir: Path, chat_meta_out: Optional[Path] = None) -> None:
     vocab_path = hf_dir / "vocab.json"
     merges_path = hf_dir / "merges.txt"
     tokenizer_cfg_path = hf_dir / "tokenizer_config.json"
@@ -66,6 +67,32 @@ def main() -> int:
             Path(args.out_dir),
             Path(args.chat_meta_out) if args.chat_meta_out else None,
         )
+    if args.hf_dir and args.out:
+        hf_dir = Path(args.hf_dir)
+        config = json.loads((hf_dir / "config.json").read_text())
+        weights = json.loads((hf_dir / "weights.json").read_text())
+        vocab = json.loads((hf_dir / "vocab.json").read_text())
+        inverse_vocab = [""] * config["vocab_size"]
+        for token, idx in vocab.items():
+            inverse_vocab[idx] = token
+
+        lines = [
+            "QW35TINY1",
+            f"vocab_size {config['vocab_size']}",
+            f"hidden_size {config['hidden_size']}",
+            "embedding {} {}".format(
+                len(weights["embedding"]),
+                " ".join(str(x) for x in weights["embedding"]),
+            ),
+            "lm_head {} {}".format(
+                len(weights["lm_head"]),
+                " ".join(str(x) for x in weights["lm_head"]),
+            ),
+        ]
+        for idx, token in enumerate(inverse_vocab):
+            lines.append(f"token {idx}\t{token}")
+
+        Path(args.out).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     return 0
 
