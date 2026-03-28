@@ -12,7 +12,10 @@ add_library(qw35 STATIC
     src/qw35.c
     src/backend/backend_ref.c
     src/core/math_ref.c
+    src/model/mlp.c
     src/model/model_config.c
+    src/model/rmsnorm.c
+    src/model/rope.c
     src/runtime/pack_reader.c
     src/runtime/tokenizer.c
 )
@@ -48,11 +51,29 @@ add_executable(test_math_ref
 )
 target_link_libraries(test_math_ref PRIVATE qw35)
 
+add_executable(test_rmsnorm
+    tests/unit/test_rmsnorm.c
+)
+target_link_libraries(test_rmsnorm PRIVATE qw35)
+
+add_executable(test_rope
+    tests/unit/test_rope.c
+)
+target_link_libraries(test_rope PRIVATE qw35)
+
+add_executable(test_mlp
+    tests/unit/test_mlp.c
+)
+target_link_libraries(test_mlp PRIVATE qw35)
+
 add_test(NAME test_public_api COMMAND test_public_api)
 add_test(NAME test_model_config COMMAND test_model_config)
 add_test(NAME test_pack_reader COMMAND test_pack_reader)
 add_test(NAME test_tokenizer COMMAND test_tokenizer)
 add_test(NAME test_math_ref COMMAND test_math_ref)
+add_test(NAME test_rmsnorm COMMAND test_rmsnorm)
+add_test(NAME test_rope COMMAND test_rope)
+add_test(NAME test_mlp COMMAND test_mlp)
 
 set_tests_properties(
     test_public_api
@@ -60,6 +81,9 @@ set_tests_properties(
     test_pack_reader
     test_tokenizer
     test_math_ref
+    test_rmsnorm
+    test_rope
+    test_mlp
     PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
