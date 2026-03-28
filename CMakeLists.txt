@@ -12,6 +12,8 @@ add_library(qw35 STATIC
     src/qw35.c
     src/backend/backend_ref.c
     src/core/math_ref.c
+    src/model/full_attention.c
+    src/model/kv_cache.c
     src/model/mlp.c
     src/model/model_config.c
     src/model/rmsnorm.c
@@ -66,6 +68,11 @@ add_executable(test_mlp
 )
 target_link_libraries(test_mlp PRIVATE qw35)
 
+add_executable(test_full_attention
+    tests/unit/test_full_attention.c
+)
+target_link_libraries(test_full_attention PRIVATE qw35)
+
 add_test(NAME test_public_api COMMAND test_public_api)
 add_test(NAME test_model_config COMMAND test_model_config)
 add_test(NAME test_pack_reader COMMAND test_pack_reader)
@@ -74,6 +81,7 @@ add_test(NAME test_math_ref COMMAND test_math_ref)
 add_test(NAME test_rmsnorm COMMAND test_rmsnorm)
 add_test(NAME test_rope COMMAND test_rope)
 add_test(NAME test_mlp COMMAND test_mlp)
+add_test(NAME test_full_attention COMMAND test_full_attention)
 
 set_tests_properties(
     test_public_api
@@ -84,6 +92,7 @@ set_tests_properties(
     test_rmsnorm
     test_rope
     test_mlp
+    test_full_attention
     PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
