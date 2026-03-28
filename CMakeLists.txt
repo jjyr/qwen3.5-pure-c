@@ -1,0 +1,26 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(qw35 LANGUAGES C)
+
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+include(CTest)
+
+add_library(qw35 STATIC
+    src/qw35.c
+)
+target_include_directories(qw35 PUBLIC include)
+
+add_executable(qw35_cli
+    src/cli/main.c
+)
+target_link_libraries(qw35_cli PRIVATE qw35)
+
+add_executable(test_public_api
+    tests/unit/test_public_api.c
+)
+target_link_libraries(test_public_api PRIVATE qw35)
+
+add_test(NAME test_public_api COMMAND test_public_api)
