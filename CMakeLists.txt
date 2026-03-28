@@ -12,8 +12,10 @@ add_library(qw35 STATIC
     src/qw35.c
     src/backend/backend_ref.c
     src/core/math_ref.c
+    src/model/causal_conv1d.c
     src/model/full_attention.c
     src/model/kv_cache.c
+    src/model/linear_attention.c
     src/model/mlp.c
     src/model/model_config.c
     src/model/rmsnorm.c
@@ -73,6 +75,16 @@ add_executable(test_full_attention
 )
 target_link_libraries(test_full_attention PRIVATE qw35)
 
+add_executable(test_linear_attention_prefill
+    tests/unit/test_linear_attention_prefill.c
+)
+target_link_libraries(test_linear_attention_prefill PRIVATE qw35)
+
+add_executable(test_linear_attention_decode
+    tests/unit/test_linear_attention_decode.c
+)
+target_link_libraries(test_linear_attention_decode PRIVATE qw35)
+
 add_test(NAME test_public_api COMMAND test_public_api)
 add_test(NAME test_model_config COMMAND test_model_config)
 add_test(NAME test_pack_reader COMMAND test_pack_reader)
@@ -82,6 +94,8 @@ add_test(NAME test_rmsnorm COMMAND test_rmsnorm)
 add_test(NAME test_rope COMMAND test_rope)
 add_test(NAME test_mlp COMMAND test_mlp)
 add_test(NAME test_full_attention COMMAND test_full_attention)
+add_test(NAME test_linear_attention_prefill COMMAND test_linear_attention_prefill)
+add_test(NAME test_linear_attention_decode COMMAND test_linear_attention_decode)
 
 set_tests_properties(
     test_public_api
@@ -93,6 +107,8 @@ set_tests_properties(
     test_rope
     test_mlp
     test_full_attention
+    test_linear_attention_prefill
+    test_linear_attention_decode
     PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )

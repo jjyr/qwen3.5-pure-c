@@ -1,0 +1,17 @@
+hidden_size 2
+seq_len 1
+num_key_heads 1
+num_value_heads 1
+key_head_dim 1
+value_head_dim 1
+conv_kernel_size 2
+in_proj_qkvz 8 1 0 1 0 0 1 0 1
+in_proj_ba 4 0 1 0 0
+conv1d_weight 6 0 1 0 1 0 1
+dt_bias 1 0
+a_log 1 0
+norm_weight 1 1
+out_proj 2 1 0
+prefill_input 2 1 1
+decode_input 2 1 2
+expected_output 2 1.7615942 0

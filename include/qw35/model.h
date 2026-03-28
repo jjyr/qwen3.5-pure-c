@@ -1,6 +1,7 @@
 #ifndef QW35_MODEL_H
 #define QW35_MODEL_H
 
+#include "qw35/cache.h"
 #include "qw35/qw35.h"
 
 #include <stddef.h>
@@ -35,6 +36,23 @@ typedef struct qw35_full_attention_layer_s {
     const float *sin;
 } qw35_full_attention_layer_t;
 
+typedef struct qw35_linear_attention_layer_s {
+    size_t hidden_size;
+    size_t seq_len;
+    size_t num_key_heads;
+    size_t num_value_heads;
+    size_t key_head_dim;
+    size_t value_head_dim;
+    size_t conv_kernel_size;
+    const float *in_proj_qkvz;
+    const float *in_proj_ba;
+    const float *conv1d_weight;
+    const float *dt_bias;
+    const float *a_log;
+    const float *norm_weight;
+    const float *out_proj;
+} qw35_linear_attention_layer_t;
+
 qw35_status_t qw35_rmsnorm_f32(
     const float *x, const float *weight, size_t n, float eps, float *out);
 qw35_status_t qw35_apply_rope_f32(
@@ -44,7 +62,12 @@ qw35_status_t qw35_mlp_forward(
     const qw35_mlp_layer_t *layer, const float *input, float *output);
 qw35_status_t qw35_full_attention_forward(
     const qw35_full_attention_layer_t *layer,
-    struct qw35_kv_cache_s *cache,
+    qw35_kv_cache_t *cache,
+    const float *input,
+    float *output);
+qw35_status_t qw35_linear_attention_forward(
+    const qw35_linear_attention_layer_t *layer,
+    qw35_linear_cache_t *cache,
     const float *input,
     float *output);
 
