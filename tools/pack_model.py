@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import argparse
+import json
+from pathlib import Path
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -11,9 +13,53 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def export_tokenizer(hf_dir: Path, out_dir: Path) -> None:
+    vocab_path = hf_dir / "vocab.json"
+    merges_path = hf_dir / "merges.txt"
+    tokenizer_cfg_path = hf_dir / "tokenizer_config.json"
+
+    if not vocab_path.exists():
+        return
+
+    vocab = json.loads(vocab_path.read_text())
+    inverse_vocab = [""] * (max(vocab.values()) + 1)
+    for token, idx in vocab.items():
+        inverse_vocab[idx] = token
+
+    merges = []
+    if merges_path.exists():
+        merges = [
+            line.strip()
+            for line in merges_path.read_text().splitlines()
+            if line.strip() and not line.startswith("#")
+        ]
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tok_path = out_dir / "tokenizer.qw35tok"
+    with tok_path.open("w", encoding="utf-8") as fp:
+        fp.write("QW35TOK1\n")
+        fp.write(f"vocab_size {len(inverse_vocab)}\n")
+        fp.write(f"merge_count {len(merges)}\n")
+        for idx, token in enumerate(inverse_vocab):
+            fp.write(f"{idx}\t{token}\n")
+
+    if tokenizer_cfg_path.exists():
+        cfg = json.loads(tokenizer_cfg_path.read_text())
+        meta_path = out_dir / "tokenizer_meta.json"
+        meta = {
+            "special_tokens_map": cfg.get("added_tokens_decoder", {}),
+            "chat_template": cfg.get("chat_template", ""),
+        }
+        meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+
 def main() -> int:
     parser = build_parser()
-    parser.parse_args()
+    args = parser.parse_args()
+
+    if args.hf_dir and args.out_dir:
+        export_tokenizer(Path(args.hf_dir), Path(args.out_dir))
+
     return 0
 
 

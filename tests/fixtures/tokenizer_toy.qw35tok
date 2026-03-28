@@ -1,0 +1,7 @@
+QW35TOK1
+vocab_size 4
+merge_count 0
+0	<unk>
+1	hello
+2	world
+3	 

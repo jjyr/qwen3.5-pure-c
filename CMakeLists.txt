@@ -12,6 +12,7 @@ add_library(qw35 STATIC
     src/qw35.c
     src/model/model_config.c
     src/runtime/pack_reader.c
+    src/runtime/tokenizer.c
 )
 target_include_directories(qw35 PUBLIC include)
 
@@ -35,6 +36,21 @@ add_executable(test_pack_reader
 )
 target_link_libraries(test_pack_reader PRIVATE qw35)
 
+add_executable(test_tokenizer
+    tests/unit/test_tokenizer.c
+)
+target_link_libraries(test_tokenizer PRIVATE qw35)
+
 add_test(NAME test_public_api COMMAND test_public_api)
 add_test(NAME test_model_config COMMAND test_model_config)
 add_test(NAME test_pack_reader COMMAND test_pack_reader)
+add_test(NAME test_tokenizer COMMAND test_tokenizer)
+
+set_tests_properties(
+    test_public_api
+    test_model_config
+    test_pack_reader
+    test_tokenizer
+    PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
