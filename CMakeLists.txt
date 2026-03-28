@@ -10,6 +10,7 @@ include(CTest)
 
 add_library(qw35 STATIC
     src/qw35.c
+    src/model/model_config.c
 )
 target_include_directories(qw35 PUBLIC include)
 
@@ -23,4 +24,10 @@ add_executable(test_public_api
 )
 target_link_libraries(test_public_api PRIVATE qw35)
 
+add_executable(test_model_config
+    tests/unit/test_model_config.c
+)
+target_link_libraries(test_model_config PRIVATE qw35)
+
 add_test(NAME test_public_api COMMAND test_public_api)
+add_test(NAME test_model_config COMMAND test_model_config)
