@@ -4,7 +4,8 @@ Pure C runtime experiments for Qwen3.5-style text inference on Apple Silicon.
 
 ## Current Status
 
-- Pure C public runtime and minimal CLI
+- All production `.c`/`.h` files and C unit tests live at the repository top level
+- Pure C public runtime and handwritten `Makefile`
 - Sectioned `QW35PACK` binary loader with metadata, tensor table, tensor data, tokenizer, and chat-template sections
 - Packed runtime execution path that can prefill prompts, maintain decode state, and step through packed decoder layers
 - Legacy `QW35TINY1` fixture support retained for older synthetic tests
@@ -15,16 +16,117 @@ Pure C runtime experiments for Qwen3.5-style text inference on Apple Silicon.
 ## Build
 
 ```bash
-PYTHONPATH=/Users/jjy/Workspace/qwen3.5-pure-c/.tooling/cmake \
-/Users/jjy/Workspace/qwen3.5-pure-c/.tooling/cmake/bin/cmake -S . -B build \
-  -DQW35_ENABLE_ACCELERATE=ON -DQW35_ENABLE_METAL=ON
-
-PYTHONPATH=/Users/jjy/Workspace/qwen3.5-pure-c/.tooling/cmake \
-/Users/jjy/Workspace/qwen3.5-pure-c/.tooling/cmake/bin/cmake --build build
+make build
+make test
 ```
 
-## Run
+## Convert A Model
+
+The current offline converter is `tools/pack_model.py`.
+
+It currently targets the text-only runtime path. Vision or multimodal assets are not supported.
+
+Today it expects a local Hugging Face-style directory that already contains:
+
+- `config.json`
+- `weights.json`
+- `vocab.json`
+- `tokenizer_config.json`
+- optional `merges.txt`
+
+The converter does **not** ingest raw Hugging Face `safetensors` files yet. If your source checkpoint is stored as `fp16`, `bf16`, `GPTQ`, `AWQ`, `GGUF`, or other quantized formats, you must first export or dequantize it into the float32 JSON layout that this repository understands.
+
+Example conversion command:
 
 ```bash
-./build/qw35_cli --model tests/fixtures/tiny_model.qw35 --prompt hello --max-new-tokens 1
+python3 tools/pack_model.py \
+  --hf-dir tests/fixtures/hf_tiny \
+  --out build/hf_tiny.qw35 \
+  --out-dir build/hf_tiny \
+  --text-only
 ```
+
+This produces:
+
+- `build/hf_tiny.qw35`
+- `build/hf_tiny/tokenizer.qw35tok`
+- `build/hf_tiny/tokenizer_meta.json`
+
+## Run A Model
+
+```bash
+./build/qw35_cli --model build/hf_tiny.qw35 --prompt hello --max-new-tokens 1
+```
+
+For the bundled tiny fixture, the generated token ID should be `2`.
+
+Useful CLI flags:
+
+- `--model <path>`
+- `--prompt <text>`
+- `--max-new-tokens <n>`
+- `--backend <name>`
+- `--stream`
+
+## Quantization And Format Support
+
+The current runtime and pack format only support float32 tensor payloads inside `QW35PACK`.
+
+| Checkpoint / pack form | Convert | Run | Status |
+| --- | --- | --- | --- |
+| `QW35PACK` with float32 tensors | N/A | Yes | Supported for the current text-only decoder layout implemented by the runtime |
+| Local Hugging Face-style directory with `weights.json` float arrays | Yes | Yes | Supported by `tools/pack_model.py` for the current text-only path |
+| Raw Hugging Face `safetensors` checkpoints | No | No | Not implemented |
+| `fp16` / `bf16` source checkpoints | No direct path | No direct path | Convert offline to float32 first |
+| `int8` / `int4` / GPTQ / AWQ / GGUF / GGML / MLX quantized checkpoints | No | No | Not implemented |
+| Low-bit tensors stored directly inside `QW35PACK` | No | No | Not implemented; tensor dtype table currently defines only float32 |
+
+Support status in plain terms:
+
+- End-to-end text inference is supported for float32 `QW35PACK` models that match the currently implemented text-only decoder path.
+- The packer is currently a float32 JSON packer, not a general Hugging Face checkpoint importer.
+- Quantized model execution is not implemented in the runtime yet.
+
+## Architecture
+
+### Runtime Layout
+
+- The repository uses a flat top-level C layout: production `.c`/`.h` files and C unit tests live in the repo root.
+- Runtime entry points are split across top-level files such as `session.c`, `tokenizer.c`, `sampler.c`, and `pack_reader.c`.
+- Per-layer kernels live in top-level files such as `full_attention.c`, `linear_attention.c`, `mlp.c`, `rmsnorm.c`, and `rope.c`.
+- Backend-specific code lives in top-level files such as `backend_ref.c`, `backend_accelerate.c`, and `backend_metal.mm`.
+- The supported build entrypoint is the handwritten `Makefile`.
+
+### Model Formats
+
+- `QW35PACK` is the active sectioned binary pack format.
+  - metadata section: serialized model config and layer schedule
+  - tensor table section: fixed-width tensor descriptors with names, dtype, rank, dims, and data offsets
+  - tensor data section: packed float tensors
+  - tokenizer section: embedded `QW35TOK1` blob
+  - chat template section: flattened JSON payload
+- `QW35TINY1` remains a legacy synthetic text format for older unit tests.
+- `QW35TOK1` is the tokenizer asset format used both on disk and inside `QW35PACK`.
+
+### Execution Pipeline
+
+- `session_open` loads a pack, resolves tensor pointers, and materializes packed decoder layer descriptors.
+- `session_prefill_*` tokenizes input, runs the prompt through the packed runtime, updates cache state, and stores logits for the next token.
+- `session_decode_next` samples from stored logits, feeds the sampled token back through the model, and refreshes the decode state for the next step.
+- The packed executor currently supports:
+  - zero-layer packs
+  - packed full-attention decoder layers with residual plus MLP shell
+  - packed linear-attention decoder layers through the same session state machinery
+
+### Cache Layout
+
+- Full-attention uses a KV cache with shape `(seq, kv_heads, head_dim)`.
+- Linear-attention uses:
+  - a depthwise convolution state of shape `(conv_dim, kernel)`
+  - a recurrent state of shape `(heads, key_dim, value_dim)`
+
+### Backend Status
+
+- `ref`: current scalar/reference execution path for end-to-end runtime tests
+- `accelerate`: `Accelerate` GEMM parity path and availability checks are implemented; full CLI-level backend selection is not fully wired through the runtime yet
+- `metal`: thin Objective-C++ device detection bridge exists; GPU inference kernels are not implemented yet
