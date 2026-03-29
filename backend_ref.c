@@ -59,6 +59,22 @@ static void qw35_ref_axpy_f32(float alpha, const float *x, float *y, size_t n) {
     }
 }
 
+static void qw35_ref_mul_f32(const float *x, const float *y, float *out, size_t n) {
+    size_t i;
+
+    for (i = 0; i < n; ++i) {
+        out[i] = x[i] * y[i];
+    }
+}
+
+static void qw35_ref_scale_f32(const float *x, float alpha, float *out, size_t n) {
+    size_t i;
+
+    for (i = 0; i < n; ++i) {
+        out[i] = x[i] * alpha;
+    }
+}
+
 static void qw35_ref_gemm_f16_f32accum(
     const void *a, const void *b, float *c, size_t m, size_t n, size_t k) {
     (void)a;
@@ -155,6 +171,8 @@ void qw35_backend_init_ref(qw35_backend_t *backend) {
     backend->kind = QW35_BACKEND_REF;
     backend->ops.dot_f32 = qw35_ref_dot_f32;
     backend->ops.axpy_f32 = qw35_ref_axpy_f32;
+    backend->ops.mul_f32 = qw35_ref_mul_f32;
+    backend->ops.scale_f32 = qw35_ref_scale_f32;
     backend->ops.gemv_f32 = qw35_ref_gemv_f32;
     backend->ops.gemm_f32 = qw35_ref_gemm_f32;
     backend->ops.gemm_f32_nt = qw35_ref_gemm_f32_nt;

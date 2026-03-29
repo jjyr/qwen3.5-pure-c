@@ -70,6 +70,94 @@ static void qw35_accelerate_axpy_f32(float alpha, const float *x, float *y, size
     vDSP_vsma(x, 1, &alpha, y, 1, y, 1, (vDSP_Length)n);
 }
 
+static void qw35_accelerate_mul_f32(const float *x, const float *y, float *out, size_t n) {
+    vDSP_vmul(x, 1, y, 1, out, 1, (vDSP_Length)n);
+}
+
+static void qw35_accelerate_scale_f32(const float *x, float alpha, float *out, size_t n) {
+    vDSP_vsmul(x, 1, &alpha, out, 1, (vDSP_Length)n);
+}
+
+static qw35_status_t qw35_accelerate_rmsnorm_f32(
+    const float *x, const float *weight, size_t n, float eps, float *out) {
+    float mean = 0.0f;
+    float inv_rms;
+
+    if (x == NULL || weight == NULL || out == NULL || n == 0U) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    vDSP_dotpr(x, 1, x, 1, &mean, (vDSP_Length)n);
+    mean /= (float)n;
+    inv_rms = 1.0f / sqrtf(mean + eps);
+    vDSP_vsmul(x, 1, &inv_rms, out, 1, (vDSP_Length)n);
+    vDSP_vma(out, 1, weight, 1, out, 1, out, 1, (vDSP_Length)n);
+    return QW35_OK;
+}
+
+static void qw35_accelerate_silu_f32(const float *x, float *out, size_t n) {
+    size_t i;
+
+    for (i = 0; i < n; ++i) {
+        out[i] = x[i] / (1.0f + expf(-x[i]));
+    }
+}
+
+static void qw35_accelerate_softmax_f32(const float *x, float *out, size_t n) {
+    float max_value;
+    float sum = 0.0f;
+    float scale;
+    size_t i;
+    int count_i;
+
+    if (n == 0U) {
+        return;
+    }
+    if (n < 256U) {
+        max_value = x[0];
+        for (i = 1; i < n; ++i) {
+            if (x[i] > max_value) {
+                max_value = x[i];
+            }
+        }
+        for (i = 0; i < n; ++i) {
+            out[i] = expf(x[i] - max_value);
+            sum += out[i];
+        }
+        if (sum == 0.0f) {
+            return;
+        }
+        scale = 1.0f / sum;
+        for (i = 0; i < n; ++i) {
+            out[i] *= scale;
+        }
+        return;
+    }
+
+    max_value = x[0];
+    vDSP_maxv(x, 1, &max_value, (vDSP_Length)n);
+    if (x != out) {
+        memcpy(out, x, n * sizeof(float));
+    }
+    {
+        float neg_max = -max_value;
+        vDSP_vsadd(out, 1, &neg_max, out, 1, (vDSP_Length)n);
+    }
+    count_i = (int)n;
+    vvexpf(out, out, &count_i);
+    vDSP_sve(out, 1, &sum, (vDSP_Length)n);
+    if (sum == 0.0f) {
+        return;
+    }
+    scale = 1.0f / sum;
+    vDSP_vsmul(out, 1, &scale, out, 1, (vDSP_Length)n);
+    for (i = 0; i < n; ++i) {
+        if (!isfinite(out[i])) {
+            out[i] = 0.0f;
+        }
+    }
+}
+
 static void qw35_accelerate_gemm_f16_f32accum(
     const void *a, const void *b, float *c, size_t m, size_t n, size_t k) {
     (void)a;
@@ -89,10 +177,15 @@ void qw35_backend_init_accelerate(qw35_backend_t *backend) {
     backend->kind = QW35_BACKEND_ACCELERATE;
     backend->ops.dot_f32 = qw35_accelerate_dot_f32;
     backend->ops.axpy_f32 = qw35_accelerate_axpy_f32;
+    backend->ops.mul_f32 = qw35_accelerate_mul_f32;
+    backend->ops.scale_f32 = qw35_accelerate_scale_f32;
     backend->ops.gemv_f32 = qw35_accelerate_gemv_f32;
     backend->ops.gemm_f32 = qw35_accelerate_gemm_f32;
     backend->ops.gemm_f32_nt = qw35_accelerate_gemm_f32_nt;
     backend->ops.gemm_f16_f32accum = qw35_accelerate_gemm_f16_f32accum;
+    backend->ops.rmsnorm_f32 = qw35_accelerate_rmsnorm_f32;
+    backend->ops.silu_f32 = qw35_accelerate_silu_f32;
+    backend->ops.softmax_f32 = qw35_accelerate_softmax_f32;
 }
 
 bool qw35_backend_accelerate_available(void) {
@@ -106,6 +199,8 @@ qw35_status_t qw35_backend_parity_check(void) {
     const float w[4] = {1, 0, 0, 1};
     const float dot_x[3] = {1, 2, 3};
     const float dot_y[3] = {4, 5, 6};
+    const float weight[3] = {0.5f, 1.0f, -0.5f};
+    const float logits[3] = {1.0f, 0.0f, -1.0f};
     float ref_out[4] = {0};
     float acc_out[4] = {0};
     float ref_vec[2] = {0};
@@ -114,6 +209,14 @@ qw35_status_t qw35_backend_parity_check(void) {
     float acc_nt[6] = {0};
     float ref_axpy[3] = {1, 1, 1};
     float acc_axpy[3] = {1, 1, 1};
+    float ref_mul[3] = {0};
+    float acc_mul[3] = {0};
+    float ref_scale[3] = {0};
+    float acc_scale[3] = {0};
+    float ref_norm[3] = {0};
+    float acc_norm[3] = {0};
+    float ref_softmax[3] = {0};
+    float acc_softmax[3] = {0};
     qw35_backend_t ref_backend = {0};
     qw35_backend_t acc_backend = {0};
     size_t i;
@@ -153,6 +256,23 @@ qw35_status_t qw35_backend_parity_check(void) {
     acc_backend.ops.axpy_f32(0.5f, dot_x, acc_axpy, 3);
     for (i = 0; i < 3; ++i) {
         if (fabsf(ref_axpy[i] - acc_axpy[i]) > 1e-5f) {
+            return QW35_ERR_INVALID_ARGUMENT;
+        }
+    }
+
+    ref_backend.ops.mul_f32(dot_x, dot_y, ref_mul, 3);
+    acc_backend.ops.mul_f32(dot_x, dot_y, acc_mul, 3);
+    ref_backend.ops.scale_f32(dot_x, 0.5f, ref_scale, 3);
+    acc_backend.ops.scale_f32(dot_x, 0.5f, acc_scale, 3);
+    ref_backend.ops.rmsnorm_f32(dot_x, weight, 3, 1e-6f, ref_norm);
+    acc_backend.ops.rmsnorm_f32(dot_x, weight, 3, 1e-6f, acc_norm);
+    ref_backend.ops.softmax_f32(logits, ref_softmax, 3);
+    acc_backend.ops.softmax_f32(logits, acc_softmax, 3);
+    for (i = 0; i < 3; ++i) {
+        if (fabsf(ref_mul[i] - acc_mul[i]) > 1e-5f ||
+            fabsf(ref_scale[i] - acc_scale[i]) > 1e-5f ||
+            fabsf(ref_norm[i] - acc_norm[i]) > 1e-5f ||
+            fabsf(ref_softmax[i] - acc_softmax[i]) > 1e-5f) {
             return QW35_ERR_INVALID_ARGUMENT;
         }
     }

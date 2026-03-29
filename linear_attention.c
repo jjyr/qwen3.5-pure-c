@@ -28,31 +28,72 @@ static float qw35_softplus_scalar(float x) {
     return log1pf(expf(x));
 }
 
-static void qw35_l2norm_inplace(float *x, size_t n) {
-    float norm = 0.0f;
+static void qw35_l2norm_inplace(const qw35_backend_t *backend, float *x, size_t n) {
+    float norm;
+    float sumsq;
     size_t i;
 
-    for (i = 0; i < n; ++i) {
-        norm += x[i] * x[i];
+    if (backend != NULL && backend->ops.dot_f32 != NULL) {
+        sumsq = backend->ops.dot_f32(x, x, n);
+    } else {
+        sumsq = qw35_ref_dot_f32(x, x, n);
     }
-    norm = 1.0f / sqrtf(norm + 1e-6f);
-    for (i = 0; i < n; ++i) {
-        x[i] *= norm;
+    norm = 1.0f / sqrtf(sumsq + 1e-6f);
+    if (backend != NULL && backend->ops.scale_f32 != NULL) {
+        backend->ops.scale_f32(x, norm, x, n);
+    } else {
+        for (i = 0; i < n; ++i) {
+            x[i] *= norm;
+        }
     }
 }
 
-static void qw35_rmsnorm_gated_inplace(float *x, const float *weight, const float *gate, size_t n) {
+static void qw35_rmsnorm_gated_inplace(
+    const qw35_backend_t *backend, float *x, const float *weight, const float *gate, size_t n) {
     float variance = 0.0f;
+    float inv_rms;
+    size_t offset = 0U;
     size_t i;
 
     for (i = 0; i < n; ++i) {
         variance += x[i] * x[i];
     }
     variance /= (float)n;
-    variance = 1.0f / sqrtf(variance + 1e-6f);
+    inv_rms = 1.0f / sqrtf(variance + 1e-6f);
 
-    for (i = 0; i < n; ++i) {
-        x[i] = weight[i] * (x[i] * variance) * qw35_silu_scalar(gate[i]);
+    if (backend != NULL && backend->ops.scale_f32 != NULL) {
+        backend->ops.scale_f32(x, inv_rms, x, n);
+    } else {
+        for (i = 0; i < n; ++i) {
+            x[i] *= inv_rms;
+        }
+    }
+
+    while (offset < n) {
+        float gate_buf[256];
+        size_t count = n - offset;
+
+        if (count > 256U) {
+            count = 256U;
+        }
+        memcpy(gate_buf, gate + offset, count * sizeof(float));
+        if (backend != NULL && backend->ops.silu_f32 != NULL) {
+            backend->ops.silu_f32(gate_buf, gate_buf, count);
+        } else {
+            for (i = 0; i < count; ++i) {
+                gate_buf[i] = qw35_silu_scalar(gate_buf[i]);
+            }
+        }
+        if (backend != NULL && backend->ops.mul_f32 != NULL) {
+            backend->ops.mul_f32(x + offset, gate_buf, x + offset, count);
+            backend->ops.mul_f32(x + offset, weight + offset, x + offset, count);
+        } else {
+            for (i = 0; i < count; ++i) {
+                x[offset + i] *= gate_buf[i];
+                x[offset + i] *= weight[offset + i];
+            }
+        }
+        offset += count;
     }
 }
 
@@ -176,15 +217,28 @@ qw35_status_t qw35_linear_attention_forward_ex(
             size_t kd;
             size_t vd;
 
-            qw35_l2norm_inplace(query, layer->key_head_dim);
-            qw35_l2norm_inplace(key, layer->key_head_dim);
-            for (kd = 0; kd < layer->key_head_dim; ++kd) {
-                query[kd] *= query_scale;
+            qw35_l2norm_inplace(backend, query, layer->key_head_dim);
+            qw35_l2norm_inplace(backend, key, layer->key_head_dim);
+            if (backend->ops.scale_f32 != NULL) {
+                backend->ops.scale_f32(query, query_scale, query, layer->key_head_dim);
+            } else {
+                for (kd = 0; kd < layer->key_head_dim; ++kd) {
+                    query[kd] *= query_scale;
+                }
             }
 
-            for (kd = 0; kd < layer->key_head_dim; ++kd) {
-                for (vd = 0; vd < layer->value_head_dim; ++vd) {
-                    state[kd * layer->value_head_dim + vd] *= expf(g);
+            if (backend->ops.scale_f32 != NULL) {
+                float decay = expf(g);
+                backend->ops.scale_f32(
+                    state,
+                    decay,
+                    state,
+                    layer->key_head_dim * layer->value_head_dim);
+            } else {
+                for (kd = 0; kd < layer->key_head_dim; ++kd) {
+                    for (vd = 0; vd < layer->value_head_dim; ++vd) {
+                        state[kd * layer->value_head_dim + vd] *= expf(g);
+                    }
                 }
             }
 
@@ -194,7 +248,14 @@ qw35_status_t qw35_linear_attention_forward_ex(
                 for (kd = 0; kd < layer->key_head_dim; ++kd) {
                     kv_mem[vd] += state[kd * layer->value_head_dim + vd] * key[kd];
                 }
-                delta[vd] = (value[vd] - kv_mem[vd]) * beta;
+                delta[vd] = value[vd] - kv_mem[vd];
+            }
+            if (backend->ops.scale_f32 != NULL) {
+                backend->ops.scale_f32(delta, beta, delta, layer->value_head_dim);
+            } else {
+                for (vd = 0; vd < layer->value_head_dim; ++vd) {
+                    delta[vd] *= beta;
+                }
             }
 
             for (kd = 0; kd < layer->key_head_dim; ++kd) {
@@ -213,6 +274,7 @@ qw35_status_t qw35_linear_attention_forward_ex(
 
         for (h = 0; h < layer->num_value_heads; ++h) {
             qw35_rmsnorm_gated_inplace(
+                backend,
                 core_token + h * layer->value_head_dim,
                 layer->norm_weight,
                 z + h * layer->value_head_dim,

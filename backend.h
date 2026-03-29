@@ -19,6 +19,8 @@ typedef enum qw35_backend_kind_e {
 typedef struct qw35_backend_vtable_s {
     float (*dot_f32)(const float *x, const float *y, size_t n);
     void (*axpy_f32)(float alpha, const float *x, float *y, size_t n);
+    void (*mul_f32)(const float *x, const float *y, float *out, size_t n);
+    void (*scale_f32)(const float *x, float alpha, float *out, size_t n);
     void (*gemv_f32)(const float *a, const float *x, float *y, size_t m, size_t k);
     void (*gemm_f32)(const float *a, const float *b, float *c, size_t m, size_t n, size_t k);
     void (*gemm_f32_nt)(const float *a, const float *b, float *c, size_t m, size_t n, size_t k);

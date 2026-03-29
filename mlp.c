@@ -47,8 +47,12 @@ qw35_status_t qw35_mlp_forward_ex(
             gate_buf[i] = qw35_silu_scalar(gate_buf[i]);
         }
     }
-    for (i = 0; i < layer->hidden_dim; ++i) {
-        gate_buf[i] *= up_buf[i];
+    if (backend->ops.mul_f32 != NULL) {
+        backend->ops.mul_f32(gate_buf, up_buf, gate_buf, layer->hidden_dim);
+    } else {
+        for (i = 0; i < layer->hidden_dim; ++i) {
+            gate_buf[i] *= up_buf[i];
+        }
     }
     backend->ops.gemv_f32(layer->down_proj, gate_buf, output, layer->output_dim, layer->hidden_dim);
     qw35_arena_reset(arena, mark);
