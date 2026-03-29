@@ -180,11 +180,15 @@ qw35_status_t qw35_linear_attention_forward(
             float *value = (float *)(mixed + key_dim * 2U + h * layer->value_head_dim);
             float beta = qw35_sigmoid_scalar(ba[h]);
             float g = -expf(layer->a_log[h]) * qw35_softplus_scalar(ba[layer->num_value_heads + h] + layer->dt_bias[h]);
+            float query_scale = 1.0f / sqrtf((float)layer->key_head_dim);
             size_t kd;
             size_t vd;
 
             qw35_l2norm_inplace(query, layer->key_head_dim);
             qw35_l2norm_inplace(key, layer->key_head_dim);
+            for (kd = 0; kd < layer->key_head_dim; ++kd) {
+                query[kd] *= query_scale;
+            }
 
             for (kd = 0; kd < layer->key_head_dim; ++kd) {
                 for (vd = 0; vd < layer->value_head_dim; ++vd) {

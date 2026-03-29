@@ -54,6 +54,8 @@ This produces:
 
 ## Run A Model
 
+The low-level CLI prints generated token IDs. It is useful for smoke tests and runtime debugging.
+
 ```bash
 ./build/qw35_cli --model build/hf_tiny.qw35 --prompt hello --max-new-tokens 1
 ```
@@ -67,6 +69,30 @@ Useful CLI flags:
 - `--max-new-tokens <n>`
 - `--backend <name>`
 - `--stream`
+
+For a normal question-and-answer flow with a real Hugging Face tokenizer and the Qwen3.5 chat template, use `tools/chat.py`.
+
+Example with the local 2B model directory:
+
+```bash
+python3 tools/pack_model.py \
+  --hf-dir ~/Models/Qwen3.5-2B \
+  --out /tmp/Qwen3.5-2B-text.qw35 \
+  --out-dir /tmp/qwen35-2b-artifacts \
+  --text-only
+
+PYTHONPATH="$(pwd)/.tooling/py" python3 tools/chat.py \
+  --model /tmp/Qwen3.5-2B-text.qw35 \
+  --hf-dir ~/Models/Qwen3.5-2B \
+  --prompt "What is 2 plus 2?" \
+  --max-new-tokens 32
+```
+
+Expected output:
+
+```text
+2 plus 2 equals **4**.
+```
 
 ## Quantization And Format Support
 

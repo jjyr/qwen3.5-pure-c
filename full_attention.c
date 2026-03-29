@@ -95,8 +95,8 @@ qw35_status_t qw35_full_attention_forward(
 
         for (h = 0; h < layer->num_heads; ++h) {
             float *q_head = query + h * layer->head_dim;
-            const float *cos = layer->cos + token * (layer->rotary_dim / 2U);
-            const float *sin = layer->sin + token * (layer->rotary_dim / 2U);
+            const float *cos = layer->cos + token * layer->rotary_dim;
+            const float *sin = layer->sin + token * layer->rotary_dim;
             if (qw35_rmsnorm_f32(q_head, layer->q_norm_weight, layer->head_dim, 1e-6f, q_head) != QW35_OK) {
                 free(q_gate); free(k_proj); free(v_proj); free(attn_flat);
                 return QW35_ERR_INVALID_ARGUMENT;
@@ -109,8 +109,8 @@ qw35_status_t qw35_full_attention_forward(
 
         for (h = 0; h < layer->num_key_value_heads; ++h) {
             float *k_head = k_proj + h * layer->head_dim;
-            const float *cos = layer->cos + token * (layer->rotary_dim / 2U);
-            const float *sin = layer->sin + token * (layer->rotary_dim / 2U);
+            const float *cos = layer->cos + token * layer->rotary_dim;
+            const float *sin = layer->sin + token * layer->rotary_dim;
             if (qw35_rmsnorm_f32(k_head, layer->k_norm_weight, layer->head_dim, 1e-6f, k_head) != QW35_OK) {
                 free(q_gate); free(k_proj); free(v_proj); free(attn_flat);
                 return QW35_ERR_INVALID_ARGUMENT;

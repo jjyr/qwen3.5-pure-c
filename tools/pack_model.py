@@ -169,6 +169,8 @@ def normalize_config(raw_config: dict) -> dict:
     rope_parameters = config.get("rope_parameters", {}) or {}
     if "partial_rotary_factor" not in config:
         config["partial_rotary_factor"] = rope_parameters.get("partial_rotary_factor", 0.25)
+    if "rope_theta" not in config:
+        config["rope_theta"] = rope_parameters.get("rope_theta", 10000.0)
 
     explicit_layer_types = config.get("layer_types")
     if isinstance(explicit_layer_types, list):
@@ -321,6 +323,7 @@ def lookup_token_id(config: dict, tokenizer_cfg: dict, vocab: dict, token_key: s
 
 def build_metadata_blob(config: dict, vocab: dict, tokenizer_cfg: dict) -> bytes:
     layer_types = build_layer_types(config)
+    rope_theta_bits = struct.unpack("<I", struct.pack("<f", float(config.get("rope_theta", 10000.0))))[0]
     values = [
         int(config["vocab_size"]),
         int(config["hidden_size"]),
@@ -345,7 +348,7 @@ def build_metadata_blob(config: dict, vocab: dict, tokenizer_cfg: dict) -> bytes
         lookup_token_id(config, tokenizer_cfg, vocab, "pad_token", "<pad>"),
         lookup_token_id(config, tokenizer_cfg, vocab, "unk_token", "<unk>"),
     ]
-    values.extend([0] * 8)
+    values.extend([rope_theta_bits] + [0] * 7)
     values.extend(layer_types)
     return struct.pack("<14If79I", *values)
 
@@ -411,6 +414,27 @@ def build_concat_rows_spec(
     )
 
 
+def build_transformed_spec(
+    resolver: SafeTensorResolver,
+    target_name: str,
+    source_name: str,
+    transform: Callable[[np.ndarray], np.ndarray],
+) -> TensorSpec:
+    shape = resolver.shape(source_name)
+
+    def write_data(writer: BinaryIO) -> None:
+        array = resolver.load_f32(source_name)
+        transformed = transform(array)
+        writer.write(np.asarray(transformed, dtype="<f4").tobytes(order="C"))
+
+    return TensorSpec(
+        name=target_name,
+        shape=shape,
+        data_size=prod(shape) * 4,
+        write_data=write_data,
+    )
+
+
 def build_conv1d_spec(
     resolver: SafeTensorResolver,
     target_name: str,
@@ -433,6 +457,22 @@ def build_conv1d_spec(
         data_size=prod(output_shape) * 4,
         write_data=write_data,
     )
+
+
+def reorder_full_attention_q_proj_rows(
+    rows: np.ndarray,
+    num_attention_heads: int,
+    head_dim: int,
+) -> np.ndarray:
+    rest_shape = rows.shape[1:]
+    expected_rows = num_attention_heads * head_dim * 2
+    if rows.shape[0] != expected_rows:
+        raise ValueError(f"unexpected q_proj row count: {rows.shape[0]} != {expected_rows}")
+
+    grouped = rows.reshape(num_attention_heads, 2, head_dim, *rest_shape)
+    query = grouped[:, 0, :, :].reshape(num_attention_heads * head_dim, *rest_shape)
+    gate = grouped[:, 1, :, :].reshape(num_attention_heads * head_dim, *rest_shape)
+    return np.concatenate([query, gate], axis=0)
 
 
 def build_hf_tensor_specs(config: dict, resolver: SafeTensorResolver) -> list[TensorSpec]:
@@ -482,10 +522,15 @@ def build_hf_tensor_specs(config: dict, resolver: SafeTensorResolver) -> list[Te
         ))
 
         if layer_types[layer_index] == 1:
-            specs.append(build_direct_spec(
+            specs.append(build_transformed_spec(
                 resolver,
                 f"layers.{layer_index}.full.q_proj",
                 f"{base}.self_attn.q_proj.weight",
+                lambda array, config=config: reorder_full_attention_q_proj_rows(
+                    array,
+                    num_attention_heads=int(config["num_attention_heads"]),
+                    head_dim=int(config["head_dim"]),
+                ),
             ))
             specs.append(build_direct_spec(
                 resolver,

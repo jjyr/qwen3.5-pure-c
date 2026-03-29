@@ -6,10 +6,102 @@
 #include <stdio.h>
 #include <string.h>
 
+static int qw35_load_prompt_ids(
+    const char *path,
+    int **out_ids,
+    size_t *out_count) {
+    FILE *fp;
+    long file_size;
+    char *buffer = NULL;
+    char *cursor;
+    char *endptr;
+    int *ids = NULL;
+    size_t count = 0U;
+    size_t capacity = 16U;
+
+    if (path == NULL || out_ids == NULL || out_count == NULL) {
+        return 0;
+    }
+
+    fp = fopen(path, "rb");
+    if (fp == NULL) {
+        return 0;
+    }
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return 0;
+    }
+    file_size = ftell(fp);
+    if (file_size < 0 || fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return 0;
+    }
+
+    buffer = (char *)calloc((size_t)file_size + 1U, sizeof(char));
+    ids = (int *)calloc(capacity, sizeof(int));
+    if (buffer == NULL || ids == NULL) {
+        fclose(fp);
+        free(buffer);
+        free(ids);
+        return 0;
+    }
+    if ((size_t)file_size > 0U &&
+        fread(buffer, (size_t)file_size, 1, fp) != 1) {
+        fclose(fp);
+        free(buffer);
+        free(ids);
+        return 0;
+    }
+    fclose(fp);
+
+    cursor = buffer;
+    while (*cursor != '\0') {
+        long value;
+
+        while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\r' || *cursor == ',') {
+            ++cursor;
+        }
+        if (*cursor == '\0') {
+            break;
+        }
+
+        value = strtol(cursor, &endptr, 10);
+        if (endptr == cursor) {
+            free(buffer);
+            free(ids);
+            return 0;
+        }
+        if (count == capacity) {
+            int *new_ids;
+            capacity *= 2U;
+            new_ids = (int *)realloc(ids, capacity * sizeof(int));
+            if (new_ids == NULL) {
+                free(buffer);
+                free(ids);
+                return 0;
+            }
+            ids = new_ids;
+        }
+        ids[count++] = (int)value;
+        cursor = endptr;
+    }
+
+    free(buffer);
+    if (count == 0U) {
+        free(ids);
+        return 0;
+    }
+
+    *out_ids = ids;
+    *out_count = count;
+    return 1;
+}
+
 static void qw35_print_help(void) {
     puts("qw35_cli");
     puts("  --model <path>");
     puts("  --prompt <text>");
+    puts("  --prompt-ids-file <path>");
     puts("  --backend <name>");
     puts("  --system <text>");
     puts("  --max-new-tokens <n>");
@@ -22,6 +114,7 @@ static void qw35_print_help(void) {
 int main(int argc, char **argv) {
     const char *model_path = NULL;
     const char *prompt = "";
+    const char *prompt_ids_path = NULL;
     const char *backend_name = "ref";
     int max_new_tokens = 1;
     int i;
@@ -37,6 +130,10 @@ int main(int argc, char **argv) {
         }
         if (strcmp(argv[i], "--prompt") == 0 && i + 1 < argc) {
             prompt = argv[++i];
+            continue;
+        }
+        if (strcmp(argv[i], "--prompt-ids-file") == 0 && i + 1 < argc) {
+            prompt_ids_path = argv[++i];
             continue;
         }
         if (strcmp(argv[i], "--backend") == 0 && i + 1 < argc) {
@@ -74,10 +171,23 @@ int main(int argc, char **argv) {
             fprintf(stderr, "failed to open model\n");
             return 1;
         }
-        if (qw35_session_prefill_text(&session, prompt) != QW35_OK) {
-            qw35_session_close(&session);
-            fprintf(stderr, "failed to prefill prompt\n");
-            return 1;
+        if (prompt_ids_path != NULL) {
+            int *prompt_ids = NULL;
+            size_t prompt_count = 0U;
+            if (!qw35_load_prompt_ids(prompt_ids_path, &prompt_ids, &prompt_count) ||
+                qw35_session_prefill_ids(&session, prompt_ids, prompt_count) != QW35_OK) {
+                free(prompt_ids);
+                qw35_session_close(&session);
+                fprintf(stderr, "failed to prefill prompt\n");
+                return 1;
+            }
+            free(prompt_ids);
+        } else {
+            if (qw35_session_prefill_text(&session, prompt) != QW35_OK) {
+                qw35_session_close(&session);
+                fprintf(stderr, "failed to prefill prompt\n");
+                return 1;
+            }
         }
         for (i = 0; i < max_new_tokens; ++i) {
             int token = qw35_session_decode_next(&session);

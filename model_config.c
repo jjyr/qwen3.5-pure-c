@@ -37,6 +37,7 @@ void qw35_init_qwen35_2b_text_config(qw35_model_config_t *cfg) {
     cfg->full_attention_interval = 4;
     cfg->max_position_embeddings = 262144;
     cfg->partial_rotary_factor = 0.25f;
+    cfg->rope_theta = 10000.0f;
     cfg->tie_word_embeddings = true;
     cfg->attn_output_gate = true;
     cfg->mamba_ssm_fp32 = true;

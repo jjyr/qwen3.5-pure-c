@@ -3,6 +3,10 @@ from pathlib import Path
 import struct
 import json
 
+import numpy as np
+
+import tools.pack_model as pack_model
+
 
 def test_legacy_qw35tiny1_format_rejected(tmp_path):
     legacy = tmp_path / "legacy_tiny.qw35"
@@ -127,3 +131,33 @@ def test_tied_embedding_pack_runs_without_lm_head(tmp_path):
     )
     assert run.returncode == 0, run.stderr
     assert run.stdout.strip() == "1"
+
+
+def test_reorder_full_attention_q_proj_rows_matches_runtime_layout():
+    rows = np.arange(12, dtype=np.float32).reshape(12, 1)
+
+    reordered = pack_model.reorder_full_attention_q_proj_rows(
+        rows,
+        num_attention_heads=2,
+        head_dim=3,
+    )
+
+    expected = np.asarray([0, 1, 2, 6, 7, 8, 3, 4, 5, 9, 10, 11], dtype=np.float32).reshape(12, 1)
+    np.testing.assert_array_equal(reordered, expected)
+
+
+def test_normalize_config_preserves_rope_theta_from_rope_parameters():
+    config = pack_model.normalize_config(
+        {
+            "text_config": {
+                "hidden_size": 8,
+                "rope_parameters": {
+                    "partial_rotary_factor": 0.25,
+                    "rope_theta": 10000000,
+                },
+            }
+        }
+    )
+
+    assert config["partial_rotary_factor"] == 0.25
+    assert config["rope_theta"] == 10000000

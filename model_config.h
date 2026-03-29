@@ -30,6 +30,7 @@ typedef struct qw35_model_config_s {
     uint32_t full_attention_interval;
     uint32_t max_position_embeddings;
     float partial_rotary_factor;
+    float rope_theta;
     bool tie_word_embeddings;
     bool attn_output_gate;
     bool mamba_ssm_fp32;

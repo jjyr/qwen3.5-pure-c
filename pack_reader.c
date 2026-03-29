@@ -211,6 +211,13 @@ void qw35_pack_metadata_to_config(
     config->full_attention_interval = metadata->full_attention_interval;
     config->max_position_embeddings = metadata->max_position_embeddings;
     config->partial_rotary_factor = metadata->partial_rotary_factor;
+    config->rope_theta = 10000.0f;
+    if (metadata->reserved[0] != 0U) {
+        memcpy(&config->rope_theta, &metadata->reserved[0], sizeof(config->rope_theta));
+        if (config->rope_theta <= 0.0f) {
+            config->rope_theta = 10000.0f;
+        }
+    }
     config->tie_word_embeddings = metadata->tie_word_embeddings != 0U;
     config->attn_output_gate = metadata->attn_output_gate != 0U;
     config->mamba_ssm_fp32 = metadata->mamba_ssm_fp32 != 0U;

@@ -68,6 +68,7 @@ static void qw35_model_build_rope(
     size_t start_position,
     size_t seq_len,
     size_t rotary_dim,
+    float rope_theta,
     float *cos_out,
     float *sin_out) {
     size_t token;
@@ -76,10 +77,14 @@ static void qw35_model_build_rope(
 
     for (token = 0; token < seq_len; ++token) {
         for (pair = 0; pair < pair_count; ++pair) {
-            float inv_freq = powf(10000.0f, -(2.0f * (float)pair) / (float)rotary_dim);
+            float inv_freq = powf(rope_theta, -(2.0f * (float)pair) / (float)rotary_dim);
             float angle = (float)(start_position + token) * inv_freq;
-            cos_out[token * pair_count + pair] = cosf(angle);
-            sin_out[token * pair_count + pair] = sinf(angle);
+            float cos_value = cosf(angle);
+            float sin_value = sinf(angle);
+            cos_out[token * rotary_dim + pair] = cos_value;
+            cos_out[token * rotary_dim + pair_count + pair] = cos_value;
+            sin_out[token * rotary_dim + pair] = sin_value;
+            sin_out[token * rotary_dim + pair_count + pair] = sin_value;
         }
     }
 }
@@ -386,7 +391,6 @@ qw35_status_t qw35_model_forward(
         memset(work_buf, 0, count * hidden_size * sizeof(float));
         if (layer->type == QW35_LAYER_FULL_ATTENTION) {
             qw35_full_attention_layer_t full = layer->full_attention;
-            size_t rope_count = full.rotary_dim / 2U;
 
             full.seq_len = count;
             if (session->full_caches[layer_index].capacity == 0U &&
@@ -402,9 +406,9 @@ qw35_status_t qw35_model_forward(
                 return QW35_ERR_INVALID_ARGUMENT;
             }
 
-            if (rope_count > 0U) {
-                rope_cos = (float *)calloc(count * rope_count, sizeof(float));
-                rope_sin = (float *)calloc(count * rope_count, sizeof(float));
+            if (full.rotary_dim > 0U) {
+                rope_cos = (float *)calloc(count * full.rotary_dim, sizeof(float));
+                rope_sin = (float *)calloc(count * full.rotary_dim, sizeof(float));
                 if (rope_cos == NULL || rope_sin == NULL) {
                     free(hidden);
                     free(norm_buf);
@@ -414,7 +418,13 @@ qw35_status_t qw35_model_forward(
                     free(rope_sin);
                     return QW35_ERR_INVALID_ARGUMENT;
                 }
-                qw35_model_build_rope(session->position, count, full.rotary_dim, rope_cos, rope_sin);
+                qw35_model_build_rope(
+                    session->position,
+                    count,
+                    full.rotary_dim,
+                    model->config.rope_theta,
+                    rope_cos,
+                    rope_sin);
                 full.cos = rope_cos;
                 full.sin = rope_sin;
             }
