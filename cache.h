@@ -32,6 +32,7 @@ typedef struct qw35_linear_cache_s {
 
 qw35_status_t qw35_kv_cache_init(
     qw35_kv_cache_t *cache, size_t capacity, size_t num_key_value_heads, size_t head_dim);
+qw35_status_t qw35_kv_cache_reserve(qw35_kv_cache_t *cache, size_t required_capacity);
 qw35_status_t qw35_kv_cache_append(
     qw35_kv_cache_t *cache, const float *key, const float *value);
 void qw35_kv_cache_free(qw35_kv_cache_t *cache);

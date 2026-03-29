@@ -20,6 +20,23 @@ static void qw35_ref_gemm_f32(
     }
 }
 
+static void qw35_ref_gemm_f32_nt(
+    const float *a, const float *b, float *c, size_t m, size_t n, size_t k) {
+    size_t row;
+    size_t col;
+    size_t depth;
+
+    for (row = 0; row < m; ++row) {
+        for (col = 0; col < n; ++col) {
+            float acc = 0.0f;
+            for (depth = 0; depth < k; ++depth) {
+                acc += a[row * k + depth] * b[col * k + depth];
+            }
+            c[row * n + col] = acc;
+        }
+    }
+}
+
 static void qw35_ref_gemv_f32(
     const float *a, const float *x, float *y, size_t m, size_t k) {
     size_t row;
@@ -31,6 +48,14 @@ static void qw35_ref_gemv_f32(
             acc += a[row * k + col] * x[col];
         }
         y[row] = acc;
+    }
+}
+
+static void qw35_ref_axpy_f32(float alpha, const float *x, float *y, size_t n) {
+    size_t i;
+
+    for (i = 0; i < n; ++i) {
+        y[i] += alpha * x[i];
     }
 }
 
@@ -128,8 +153,11 @@ void qw35_backend_init_ref(qw35_backend_t *backend) {
     }
 
     backend->kind = QW35_BACKEND_REF;
+    backend->ops.dot_f32 = qw35_ref_dot_f32;
+    backend->ops.axpy_f32 = qw35_ref_axpy_f32;
     backend->ops.gemv_f32 = qw35_ref_gemv_f32;
     backend->ops.gemm_f32 = qw35_ref_gemm_f32;
+    backend->ops.gemm_f32_nt = qw35_ref_gemm_f32_nt;
     backend->ops.gemm_f16_f32accum = qw35_ref_gemm_f16_f32accum;
     backend->ops.rmsnorm_f32 = qw35_ref_rmsnorm;
     backend->ops.silu_f32 = qw35_ref_silu;

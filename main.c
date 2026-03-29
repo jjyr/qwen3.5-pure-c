@@ -280,6 +280,10 @@ static int qw35_generate_from_session(
     if (session == NULL || stats == NULL) {
         return 0;
     }
+    if (max_new_tokens > 0 && qw35_session_prepare_generation(session, (size_t)max_new_tokens) != QW35_OK) {
+        fprintf(stderr, "failed to reserve generation buffers\n");
+        return 0;
+    }
 
     if (chat_mode) {
         im_start_id = qw35_tokenizer_find_token_id(&session->tokenizer, "<|im_start|>");

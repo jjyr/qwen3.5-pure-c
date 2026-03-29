@@ -26,24 +26,33 @@ qw35_status_t qw35_kv_cache_init(
     return QW35_OK;
 }
 
-qw35_status_t qw35_kv_cache_append(
-    qw35_kv_cache_t *cache, const float *key, const float *value) {
-    size_t elem_count;
+qw35_status_t qw35_kv_cache_reserve(qw35_kv_cache_t *cache, size_t required_capacity) {
+    size_t new_capacity;
+    size_t new_count;
+    float *new_key;
+    float *new_value;
 
-    if (cache == NULL || key == NULL || value == NULL) {
+    if (cache == NULL) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
-    if (cache->length >= cache->capacity) {
-        size_t new_capacity = cache->capacity == 0U ? 1U : cache->capacity * 2U;
-        size_t new_count = new_capacity * cache->num_key_value_heads * cache->head_dim;
-        float *new_key = (float *)malloc(new_count * sizeof(float));
-        float *new_value = (float *)malloc(new_count * sizeof(float));
-        if (new_key == NULL || new_value == NULL) {
-            free(new_key);
-            free(new_value);
-            return QW35_ERR_INVALID_ARGUMENT;
-        }
+    if (required_capacity <= cache->capacity) {
+        return QW35_OK;
+    }
+
+    new_capacity = cache->capacity == 0U ? 1U : cache->capacity;
+    while (new_capacity < required_capacity) {
+        new_capacity *= 2U;
+    }
+    new_count = new_capacity * cache->num_key_value_heads * cache->head_dim;
+    new_key = (float *)malloc(new_count * sizeof(float));
+    new_value = (float *)malloc(new_count * sizeof(float));
+    if (new_key == NULL || new_value == NULL) {
+        free(new_key);
+        free(new_value);
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (cache->capacity > 0U) {
         memcpy(
             new_key,
             cache->key,
@@ -52,11 +61,25 @@ qw35_status_t qw35_kv_cache_append(
             new_value,
             cache->value,
             cache->capacity * cache->num_key_value_heads * cache->head_dim * sizeof(float));
-        free(cache->key);
-        free(cache->value);
-        cache->key = new_key;
-        cache->value = new_value;
-        cache->capacity = new_capacity;
+    }
+    free(cache->key);
+    free(cache->value);
+    cache->key = new_key;
+    cache->value = new_value;
+    cache->capacity = new_capacity;
+    return QW35_OK;
+}
+
+qw35_status_t qw35_kv_cache_append(
+    qw35_kv_cache_t *cache, const float *key, const float *value) {
+    size_t elem_count;
+
+    if (cache == NULL || key == NULL || value == NULL) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    if (qw35_kv_cache_reserve(cache, cache->length + 1U) != QW35_OK) {
+        return QW35_ERR_INVALID_ARGUMENT;
     }
 
     elem_count = cache->num_key_value_heads * cache->head_dim;

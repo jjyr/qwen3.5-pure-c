@@ -33,6 +33,7 @@ qw35_status_t qw35_session_open_with_backend_kind(
     qw35_session_t *out);
 qw35_status_t qw35_session_prefill_ids(qw35_session_t *session, const int *ids, size_t count);
 qw35_status_t qw35_session_prefill_text(qw35_session_t *session, const char *text);
+qw35_status_t qw35_session_prepare_generation(qw35_session_t *session, size_t max_new_tokens);
 int qw35_session_decode_next(qw35_session_t *session);
 void qw35_session_close(qw35_session_t *session);
 

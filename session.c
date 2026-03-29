@@ -109,6 +109,31 @@ qw35_status_t qw35_session_prefill_text(qw35_session_t *session, const char *tex
     }
 }
 
+qw35_status_t qw35_session_prepare_generation(qw35_session_t *session, size_t max_new_tokens) {
+    size_t layer_index;
+
+    if (session == NULL) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (max_new_tokens == 0U) {
+        return QW35_OK;
+    }
+    if (qw35_session_reserve(session, max_new_tokens) != QW35_OK) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (session->full_caches == NULL) {
+        return QW35_OK;
+    }
+    for (layer_index = 0; layer_index < session->model.config.num_hidden_layers; ++layer_index) {
+        qw35_kv_cache_t *cache = session->full_caches + layer_index;
+        if (cache->capacity > 0U &&
+            qw35_kv_cache_reserve(cache, cache->length + max_new_tokens) != QW35_OK) {
+            return QW35_ERR_INVALID_ARGUMENT;
+        }
+    }
+    return QW35_OK;
+}
+
 int qw35_session_decode_next(qw35_session_t *session) {
     int next_token;
 

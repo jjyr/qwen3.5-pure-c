@@ -54,6 +54,78 @@ static void qw35_model_compute_logits(
     model->backend.ops.gemv_f32(model->lm_head, hidden, logits, model->vocab_size, model->hidden_size);
 }
 
+static void qw35_model_silu_inplace(const qw35_backend_t *backend, float *x, size_t n) {
+    size_t i;
+
+    if (backend->ops.silu_f32 != NULL) {
+        backend->ops.silu_f32(x, x, n);
+        return;
+    }
+    for (i = 0; i < n; ++i) {
+        x[i] = x[i] / (1.0f + expf(-x[i]));
+    }
+}
+
+static qw35_status_t qw35_model_mlp_forward_batch(
+    const qw35_backend_t *backend,
+    qw35_arena_t *arena,
+    const qw35_mlp_layer_t *layer,
+    const float *input,
+    size_t count,
+    float *output) {
+    float *gate_buf;
+    float *up_buf;
+    size_t mark;
+
+    if (backend == NULL || arena == NULL || layer == NULL || input == NULL || output == NULL) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (count == 0U) {
+        return QW35_OK;
+    }
+    if (count == 1U || backend->ops.gemm_f32_nt == NULL) {
+        size_t token;
+        for (token = 0; token < count; ++token) {
+            if (qw35_mlp_forward_ex(
+                    backend,
+                    arena,
+                    layer,
+                    input + token * layer->input_dim,
+                    output + token * layer->output_dim) != QW35_OK) {
+                return QW35_ERR_INVALID_ARGUMENT;
+            }
+        }
+        return QW35_OK;
+    }
+
+    mark = qw35_arena_mark(arena);
+    if (qw35_arena_reserve(
+            arena,
+            mark + 2U * count * layer->hidden_dim * sizeof(float) + 2U * 64U,
+            64U) != QW35_OK) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    gate_buf = (float *)qw35_arena_alloc_zero(arena, count * layer->hidden_dim, sizeof(float), 64U);
+    up_buf = (float *)qw35_arena_alloc_zero(arena, count * layer->hidden_dim, sizeof(float), 64U);
+    if (gate_buf == NULL || up_buf == NULL) {
+        qw35_arena_reset(arena, mark);
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    backend->ops.gemm_f32_nt(input, layer->gate_proj, gate_buf, count, layer->hidden_dim, layer->input_dim);
+    backend->ops.gemm_f32_nt(input, layer->up_proj, up_buf, count, layer->hidden_dim, layer->input_dim);
+    qw35_model_silu_inplace(backend, gate_buf, count * layer->hidden_dim);
+    {
+        size_t i;
+        for (i = 0; i < count * layer->hidden_dim; ++i) {
+            gate_buf[i] *= up_buf[i];
+        }
+    }
+    backend->ops.gemm_f32_nt(gate_buf, layer->down_proj, output, count, layer->output_dim, layer->hidden_dim);
+    qw35_arena_reset(arena, mark);
+    return QW35_OK;
+}
+
 static void qw35_model_build_rope(
     size_t start_position,
     size_t seq_len,
@@ -92,7 +164,7 @@ static size_t qw35_model_workspace_requirement(
         3U * count * model->hidden_size * sizeof(float) +
         model->hidden_size * sizeof(float) +
         4U * 64U;
-    mlp_extra = 2U * model->config.intermediate_size * sizeof(float) + 2U * 64U;
+    mlp_extra = 2U * count * model->config.intermediate_size * sizeof(float) + 2U * 64U;
     peak_extra = mlp_extra;
 
     for (layer_index = 0; layer_index < model->config.num_hidden_layers; ++layer_index) {
@@ -103,6 +175,7 @@ static size_t qw35_model_workspace_requirement(
             const qw35_full_attention_layer_t *full = &layer->full_attention;
             size_t q_proj_rows = 2U * full->num_heads * full->head_dim;
             size_t kv_rows = full->num_key_value_heads * full->head_dim;
+            size_t attn_dim = full->num_heads * full->head_dim;
             size_t score_count = count;
 
             if (session->full_caches != NULL) {
@@ -110,9 +183,9 @@ static size_t qw35_model_workspace_requirement(
             }
             extra =
                 2U * count * full->rotary_dim * sizeof(float) +
-                q_proj_rows * sizeof(float) +
-                2U * kv_rows * sizeof(float) +
-                full->num_heads * full->head_dim * sizeof(float) +
+                count * q_proj_rows * sizeof(float) +
+                2U * count * kv_rows * sizeof(float) +
+                count * attn_dim * sizeof(float) +
                 score_count * sizeof(float) +
                 7U * 64U;
         } else if (layer->type == QW35_LAYER_LINEAR_ATTENTION) {
@@ -127,7 +200,7 @@ static size_t qw35_model_workspace_requirement(
                 count * proj_qkvz_rows * sizeof(float) +
                 count * proj_ba_rows * sizeof(float) +
                 2U * count * conv_dim * sizeof(float) +
-                value_dim * sizeof(float) +
+                count * value_dim * sizeof(float) +
                 2U * linear->value_head_dim * sizeof(float) +
                 7U * 64U;
         }
@@ -522,15 +595,14 @@ qw35_status_t qw35_model_forward(
                 return QW35_ERR_INVALID_ARGUMENT;
             }
         }
-        for (token = 0; token < count; ++token) {
-            if (qw35_mlp_forward_ex(
-                    &model->backend,
-                    &session->arena,
-                    &layer->mlp,
-                    norm_buf + token * hidden_size,
-                    work_buf + token * hidden_size) != QW35_OK) {
-                return QW35_ERR_INVALID_ARGUMENT;
-            }
+        if (qw35_model_mlp_forward_batch(
+                &model->backend,
+                &session->arena,
+                &layer->mlp,
+                norm_buf,
+                count,
+                work_buf) != QW35_OK) {
+            return QW35_ERR_INVALID_ARGUMENT;
         }
         for (token = 0; token < count * hidden_size; ++token) {
             hidden[token] += work_buf[token];

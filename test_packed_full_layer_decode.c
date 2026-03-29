@@ -250,11 +250,12 @@ static int qw35_write_full_layer_pack(const char *path) {
 
 int main(void) {
     const char *path = "/tmp/sectioned_full_layer_model.qw35";
+    int ids[8] = {1, 1, 1, 1, 1, 1, 1, 1};
     qw35_session_t session = {0};
 
     assert(qw35_write_full_layer_pack(path));
     assert(qw35_session_open(path, &session) == QW35_OK);
-    assert(qw35_session_prefill_text(&session, "hello") == QW35_OK);
+    assert(qw35_session_prefill_ids(&session, ids, 8) == QW35_OK);
     assert(qw35_session_decode_next(&session) == 3);
     qw35_session_close(&session);
     return 0;
