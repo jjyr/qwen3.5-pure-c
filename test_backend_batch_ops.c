@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "model.h"
 
 #include <assert.h>
 #include <math.h>
@@ -51,6 +52,37 @@ int main(void) {
     float acc_norm[3] = {0};
     float ref_softmax[3] = {0};
     float acc_softmax[3] = {0};
+    const float mlp_input[8] = {
+        1.0f, 2.0f,
+        -1.0f, 0.5f,
+        0.25f, -0.75f,
+        3.0f, 1.5f,
+    };
+    const float mlp_gate[6] = {
+        1.0f, 0.0f,
+        0.5f, -1.0f,
+        -0.25f, 0.75f,
+    };
+    const float mlp_up[6] = {
+        0.5f, 1.0f,
+        -1.0f, 0.25f,
+        0.75f, -0.5f,
+    };
+    const float mlp_down[6] = {
+        1.0f, -0.5f, 0.25f,
+        -0.75f, 0.5f, 1.25f,
+    };
+    qw35_mlp_layer_t mlp_layer = {
+        .input_dim = 2,
+        .hidden_dim = 3,
+        .output_dim = 2,
+        .gate_proj = mlp_gate,
+        .up_proj = mlp_up,
+        .down_proj = mlp_down,
+    };
+    float ref_mlp_batch[8] = {0};
+    float metal_mlp_batch[8] = {0};
+    qw35_arena_t arena = {0};
     qw35_backend_t ref = {0};
     qw35_backend_t acc = {0};
     qw35_backend_t metal = {0};
@@ -111,6 +143,7 @@ int main(void) {
     acc.ops.rmsnorm_f32(&acc, a, weight, 3, 1e-6f, acc_norm);
     ref.ops.softmax_f32(&ref, logits, ref_softmax, 3);
     acc.ops.softmax_f32(&acc, logits, acc_softmax, 3);
+    assert(qw35_mlp_forward_batch_ex(&ref, &arena, &mlp_layer, mlp_input, 4, ref_mlp_batch) == QW35_OK);
 
     assert(nearly_equal(ref_mul[0], acc_mul[0]));
     assert(nearly_equal(ref_mul[1], acc_mul[1]));
@@ -141,6 +174,21 @@ int main(void) {
     assert(nearly_equal(ref_softmax[1], acc_softmax[1]));
     assert(nearly_equal(ref_softmax[2], acc_softmax[2]));
     if (qw35_backend_metal_available()) {
+        memset(metal_mlp_batch, 0, sizeof(metal_mlp_batch));
+        assert(qw35_backend_metal_mlp_prefill_batch(
+                   &metal,
+                   mlp_input,
+                   4,
+                   mlp_layer.input_dim,
+                   mlp_layer.gate_proj,
+                   mlp_layer.up_proj,
+                   mlp_layer.hidden_dim,
+                   mlp_layer.down_proj,
+                   mlp_layer.output_dim,
+                   metal_mlp_batch) == QW35_OK);
+        for (size_t i = 0; i < 8; ++i) {
+            assert(fabsf(metal_mlp_batch[i] - ref_mlp_batch[i]) < 1e-4f);
+        }
         metal.ops.gemv_f32_transpose(&metal, gemv_t_matrix, gemv_t_x, metal_gemv_t, 3, 2);
         metal.ops.ger_f32(&metal, 0.5f, ger_x, ger_y, metal_ger, 2, 3);
         assert(nearly_equal(metal_gemv_t[0], ref_gemv_t[0]));
@@ -151,6 +199,8 @@ int main(void) {
         assert(nearly_equal(metal_ger[3], ref_ger[3]));
         assert(nearly_equal(metal_ger[4], ref_ger[4]));
         assert(nearly_equal(metal_ger[5], ref_ger[5]));
+        qw35_backend_destroy(&metal);
     }
+    qw35_arena_free(&arena);
     return 0;
 }

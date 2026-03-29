@@ -63,6 +63,17 @@ qw35_status_t qw35_backend_parity_check(void);
 bool qw35_backend_metal_available(void);
 bool qw35_backend_metal_use_gemv_default(void);
 bool qw35_backend_metal_use_gemm_nt(size_t m, size_t n, size_t k);
+qw35_status_t qw35_backend_metal_mlp_prefill_batch(
+    const qw35_backend_t *backend,
+    const float *input,
+    size_t count,
+    size_t input_dim,
+    const float *gate_proj,
+    const float *up_proj,
+    size_t hidden_dim,
+    const float *down_proj,
+    size_t output_dim,
+    float *output);
 bool qw35_backend_metal_can_alias_bytes(const void *ptr, size_t bytes, size_t page_size);
 bool qw35_backend_metal_alias_mapped_range(
     const void *mapping_base,

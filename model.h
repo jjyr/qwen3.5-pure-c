@@ -94,6 +94,13 @@ qw35_status_t qw35_mlp_forward_ex(
     const qw35_mlp_layer_t *layer,
     const float *input,
     float *output);
+qw35_status_t qw35_mlp_forward_batch_ex(
+    const qw35_backend_t *backend,
+    qw35_arena_t *arena,
+    const qw35_mlp_layer_t *layer,
+    const float *input,
+    size_t count,
+    float *output);
 qw35_status_t qw35_full_attention_forward(
     const qw35_full_attention_layer_t *layer,
     qw35_kv_cache_t *cache,

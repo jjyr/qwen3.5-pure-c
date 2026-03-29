@@ -73,78 +73,6 @@ static void qw35_model_compute_logits(
     qw35_model_profile_runtime(model, QW35_PROFILE_RUNTIME_LM_HEAD, start_time);
 }
 
-static void qw35_model_silu_inplace(const qw35_backend_t *backend, float *x, size_t n) {
-    size_t i;
-
-    if (backend->ops.silu_f32 != NULL) {
-        backend->ops.silu_f32(backend, x, x, n);
-        return;
-    }
-    for (i = 0; i < n; ++i) {
-        x[i] = x[i] / (1.0f + expf(-x[i]));
-    }
-}
-
-static qw35_status_t qw35_model_mlp_forward_batch(
-    const qw35_backend_t *backend,
-    qw35_arena_t *arena,
-    const qw35_mlp_layer_t *layer,
-    const float *input,
-    size_t count,
-    float *output) {
-    float *gate_buf;
-    float *up_buf;
-    size_t mark;
-
-    if (backend == NULL || arena == NULL || layer == NULL || input == NULL || output == NULL) {
-        return QW35_ERR_INVALID_ARGUMENT;
-    }
-    if (count == 0U) {
-        return QW35_OK;
-    }
-    if (count == 1U || backend->ops.gemm_f32_nt == NULL) {
-        size_t token;
-        for (token = 0; token < count; ++token) {
-            if (qw35_mlp_forward_ex(
-                    backend,
-                    arena,
-                    layer,
-                    input + token * layer->input_dim,
-                    output + token * layer->output_dim) != QW35_OK) {
-                return QW35_ERR_INVALID_ARGUMENT;
-            }
-        }
-        return QW35_OK;
-    }
-
-    mark = qw35_arena_mark(arena);
-    if (qw35_arena_reserve(
-            arena,
-            mark + 2U * count * layer->hidden_dim * sizeof(float) + 2U * 64U,
-            64U) != QW35_OK) {
-        return QW35_ERR_INVALID_ARGUMENT;
-    }
-    gate_buf = (float *)qw35_arena_alloc_zero(arena, count * layer->hidden_dim, sizeof(float), 64U);
-    up_buf = (float *)qw35_arena_alloc_zero(arena, count * layer->hidden_dim, sizeof(float), 64U);
-    if (gate_buf == NULL || up_buf == NULL) {
-        qw35_arena_reset(arena, mark);
-        return QW35_ERR_INVALID_ARGUMENT;
-    }
-
-    backend->ops.gemm_f32_nt(backend, input, layer->gate_proj, gate_buf, count, layer->hidden_dim, layer->input_dim);
-    backend->ops.gemm_f32_nt(backend, input, layer->up_proj, up_buf, count, layer->hidden_dim, layer->input_dim);
-    qw35_model_silu_inplace(backend, gate_buf, count * layer->hidden_dim);
-    {
-        size_t i;
-        for (i = 0; i < count * layer->hidden_dim; ++i) {
-            gate_buf[i] *= up_buf[i];
-        }
-    }
-    backend->ops.gemm_f32_nt(backend, gate_buf, layer->down_proj, output, count, layer->output_dim, layer->hidden_dim);
-    qw35_arena_reset(arena, mark);
-    return QW35_OK;
-}
-
 static void qw35_model_build_rope(
     size_t start_position,
     size_t seq_len,
@@ -625,7 +553,7 @@ qw35_status_t qw35_model_forward(
         }
         qw35_model_profile_runtime(model, QW35_PROFILE_RUNTIME_LAYER_NORM, start_time);
         start_time = qw35_profile_now_seconds();
-        if (qw35_model_mlp_forward_batch(
+        if (qw35_mlp_forward_batch_ex(
                 &model->backend,
                 &session->arena,
                 &layer->mlp,
