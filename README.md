@@ -29,12 +29,12 @@ It currently targets the text-only runtime path. Vision or multimodal assets are
 Today it expects a local Hugging Face-style directory that already contains:
 
 - `config.json`
-- `weights.json`
+- either `weights.json` or `model.safetensors*`
 - `vocab.json`
 - `tokenizer_config.json`
 - optional `merges.txt`
 
-The converter does **not** ingest raw Hugging Face `safetensors` files yet. If your source checkpoint is stored as `fp16`, `bf16`, `GPTQ`, `AWQ`, `GGUF`, or other quantized formats, you must first export or dequantize it into the float32 JSON layout that this repository understands.
+The converter can now ingest standard Hugging Face `safetensors` text checkpoints for the current Qwen3.5 text-only path. It still does **not** support low-bit or third-party quantized formats such as `int8`, `int4`, `GPTQ`, `AWQ`, `GGUF`, or `GGML`.
 
 Example conversion command:
 
@@ -75,16 +75,16 @@ The current runtime and pack format only support float32 tensor payloads inside 
 | Checkpoint / pack form | Convert | Run | Status |
 | --- | --- | --- | --- |
 | `QW35PACK` with float32 tensors | N/A | Yes | Supported for the current text-only decoder layout implemented by the runtime |
-| Local Hugging Face-style directory with `weights.json` float arrays | Yes | Yes | Supported by `tools/pack_model.py` for the current text-only path |
-| Raw Hugging Face `safetensors` checkpoints | No | No | Not implemented |
-| `fp16` / `bf16` source checkpoints | No direct path | No direct path | Convert offline to float32 first |
+| Local Hugging Face-style directory with `weights.json` float arrays | Yes | Yes | Supported by `tools/pack_model.py` |
+| Raw Hugging Face `safetensors` checkpoints for the current Qwen3.5 text path | Yes | Yes | Supported by the importer |
+| `fp16` / `bf16` source checkpoints in standard HF `safetensors` form | Yes | Yes | Converted offline into float32 `QW35PACK` |
 | `int8` / `int4` / GPTQ / AWQ / GGUF / GGML / MLX quantized checkpoints | No | No | Not implemented |
 | Low-bit tensors stored directly inside `QW35PACK` | No | No | Not implemented; tensor dtype table currently defines only float32 |
 
 Support status in plain terms:
 
 - End-to-end text inference is supported for float32 `QW35PACK` models that match the currently implemented text-only decoder path.
-- The packer is currently a float32 JSON packer, not a general Hugging Face checkpoint importer.
+- The packer supports both the legacy `weights.json` input path and standard Hugging Face `safetensors` import for the current Qwen3.5 text layout.
 - Quantized model execution is not implemented in the runtime yet.
 
 ## Architecture

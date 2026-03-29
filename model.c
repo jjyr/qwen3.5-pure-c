@@ -250,14 +250,21 @@ static qw35_status_t qw35_model_load_pack(
             &pack,
             "embedding",
             model->vocab_size * model->hidden_size,
-            &model->embedding) != QW35_OK ||
-        qw35_model_require_tensor(
+            &model->embedding) != QW35_OK) {
+        qw35_pack_close(&pack);
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (qw35_model_require_tensor(
             &pack,
             "lm_head",
             model->vocab_size * model->hidden_size,
             &model->lm_head) != QW35_OK) {
-        qw35_pack_close(&pack);
-        return QW35_ERR_INVALID_ARGUMENT;
+        if (model->config.tie_word_embeddings) {
+            model->lm_head = model->embedding;
+        } else {
+            qw35_pack_close(&pack);
+            return QW35_ERR_INVALID_ARGUMENT;
+        }
     }
 
     if (qw35_model_require_tensor(

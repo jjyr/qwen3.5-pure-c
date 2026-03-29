@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import mmap
+from math import prod
 import struct
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import BinaryIO, Callable, Iterable, Optional
+
+import numpy as np
 
 
 PACK_MAGIC = 0x515733355041434B
@@ -13,6 +18,123 @@ SECTION_TENSOR_DATA = 3
 SECTION_TOKENIZER = 4
 SECTION_CHAT_TEMPLATE = 5
 TENSOR_DTYPE_F32 = 1
+
+
+@dataclass
+class TensorSpec:
+    name: str
+    shape: list[int]
+    data_size: int
+    write_data: Callable[[BinaryIO], None]
+
+
+@dataclass
+class SafeTensorEntry:
+    shard_path: Path
+    dtype: str
+    shape: list[int]
+    data_start: int
+    data_end: int
+
+
+class SafeTensorResolver:
+    def __init__(self, hf_dir: Path):
+        self.hf_dir = hf_dir
+        self.entries: dict[str, SafeTensorEntry] = {}
+        self._files: dict[Path, BinaryIO] = {}
+        self._mmaps: dict[Path, mmap.mmap] = {}
+        self._load_entries()
+
+    def _load_entries(self) -> None:
+        index_path = self.hf_dir / "model.safetensors.index.json"
+        if index_path.exists():
+            weight_map = json.loads(index_path.read_text()).get("weight_map", {})
+            shard_to_names: dict[str, list[str]] = {}
+            for name, shard_name in weight_map.items():
+                shard_to_names.setdefault(shard_name, []).append(name)
+            for shard_name, names in shard_to_names.items():
+                shard_path = self.hf_dir / shard_name
+                header, data_base = load_safetensors_header(shard_path)
+                for name in names:
+                    entry = header.get(name)
+                    if entry is None:
+                        raise KeyError(f"missing tensor {name} in {shard_path}")
+                    offsets = entry["data_offsets"]
+                    self.entries[name] = SafeTensorEntry(
+                        shard_path=shard_path,
+                        dtype=str(entry["dtype"]),
+                        shape=[int(dim) for dim in entry["shape"]],
+                        data_start=data_base + int(offsets[0]),
+                        data_end=data_base + int(offsets[1]),
+                    )
+            return
+
+        shard_path = self.hf_dir / "model.safetensors"
+        if not shard_path.exists():
+            raise FileNotFoundError(f"no weights.json or safetensors file found under {self.hf_dir}")
+        header, data_base = load_safetensors_header(shard_path)
+        for name, entry in header.items():
+            if name == "__metadata__":
+                continue
+            offsets = entry["data_offsets"]
+            self.entries[name] = SafeTensorEntry(
+                shard_path=shard_path,
+                dtype=str(entry["dtype"]),
+                shape=[int(dim) for dim in entry["shape"]],
+                data_start=data_base + int(offsets[0]),
+                data_end=data_base + int(offsets[1]),
+            )
+
+    def close(self) -> None:
+        for mm in self._mmaps.values():
+            mm.close()
+        for handle in self._files.values():
+            handle.close()
+        self._mmaps.clear()
+        self._files.clear()
+
+    def has(self, name: str) -> bool:
+        return name in self.entries
+
+    def shape(self, name: str) -> list[int]:
+        return list(self.entries[name].shape)
+
+    def _get_mmap(self, shard_path: Path) -> mmap.mmap:
+        mm = self._mmaps.get(shard_path)
+        if mm is None:
+            handle = shard_path.open("rb")
+            mm = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+            self._files[shard_path] = handle
+            self._mmaps[shard_path] = mm
+        return mm
+
+    def _slice(self, name: str) -> memoryview:
+        entry = self.entries[name]
+        mm = self._get_mmap(entry.shard_path)
+        return memoryview(mm)[entry.data_start:entry.data_end]
+
+    def load_f32(self, name: str) -> np.ndarray:
+        entry = self.entries[name]
+        raw = self._slice(name)
+        array = decode_tensor_buffer(raw, entry.dtype)
+        return np.asarray(array, dtype=np.float32).reshape(entry.shape)
+
+    def write_f32(self, name: str, writer: BinaryIO) -> None:
+        entry = self.entries[name]
+        raw = self._slice(name)
+        if entry.dtype == "F32":
+            write_buffer(writer, raw)
+            return
+        if entry.dtype not in {"BF16", "F16"}:
+            raise ValueError(f"unsupported safetensors dtype: {entry.dtype}")
+
+        element_size = 2
+        chunk_elements = 1 << 20
+        chunk_bytes = chunk_elements * element_size
+        for offset in range(0, len(raw), chunk_bytes):
+            chunk = raw[offset:offset + chunk_bytes]
+            decoded = decode_tensor_buffer(chunk, entry.dtype)
+            writer.write(np.asarray(decoded, dtype="<f4").tobytes(order="C"))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -27,6 +149,36 @@ def build_parser() -> argparse.ArgumentParser:
 
 def align_up(value: int, alignment: int) -> int:
     return (value + alignment - 1) // alignment * alignment
+
+
+def normalize_layer_type(value: object) -> int:
+    if isinstance(value, str):
+        if value == "linear_attention":
+            return 0
+        if value == "full_attention":
+            return 1
+        raise ValueError(f"unsupported layer type: {value}")
+    return int(value)
+
+
+def normalize_config(raw_config: dict) -> dict:
+    config = dict(raw_config.get("text_config", raw_config))
+    if "tie_word_embeddings" not in config and "tie_word_embeddings" in raw_config:
+        config["tie_word_embeddings"] = raw_config["tie_word_embeddings"]
+
+    rope_parameters = config.get("rope_parameters", {}) or {}
+    if "partial_rotary_factor" not in config:
+        config["partial_rotary_factor"] = rope_parameters.get("partial_rotary_factor", 0.25)
+
+    explicit_layer_types = config.get("layer_types")
+    if isinstance(explicit_layer_types, list):
+        config["layer_types"] = [normalize_layer_type(value) for value in explicit_layer_types]
+
+    return config
+
+
+def load_model_config(hf_dir: Path) -> dict:
+    return normalize_config(json.loads((hf_dir / "config.json").read_text()))
 
 
 def load_tokenizer_assets(hf_dir: Path) -> tuple[list[str], list[str], dict]:
@@ -83,7 +235,7 @@ def build_layer_types(config: dict) -> list[int]:
     explicit = config.get("layer_types")
     if isinstance(explicit, list):
         for idx, layer_type in enumerate(explicit[:64]):
-            layer_types[idx] = int(layer_type)
+            layer_types[idx] = normalize_layer_type(layer_type)
         return layer_types
 
     for idx in range(min(num_hidden_layers, 64)):
@@ -143,21 +295,32 @@ def infer_tensor_shape(name: str, flat_count: int, config: dict) -> list[int]:
     return [flat_count]
 
 
-def iter_weight_tensors(config: dict, weights: dict) -> Iterable[tuple[str, list[int], list[float]]]:
+def iter_weight_tensors(config: dict, weights: dict) -> Iterable[tuple[str, list[int], np.ndarray]]:
     for name, value in weights.items():
         if isinstance(value, dict):
             shape = [int(dim) for dim in value["shape"]]
-            data = [float(x) for x in value["data"]]
+            data = np.asarray(value["data"], dtype=np.float32)
         else:
-            data = [float(x) for x in value]
-            shape = infer_tensor_shape(name, len(data), config)
-        yield name, shape, data
+            data = np.asarray(value, dtype=np.float32)
+            shape = infer_tensor_shape(name, int(data.size), config)
+        yield name, shape, data.reshape(shape)
+
+
+def lookup_token_id(config: dict, tokenizer_cfg: dict, vocab: dict, token_key: str, default_name: str) -> int:
+    token = tokenizer_cfg.get(token_key)
+    if isinstance(token, str) and token in vocab:
+        return int(vocab[token])
+
+    id_key = f"{token_key}_id"
+    if id_key in tokenizer_cfg:
+        return int(tokenizer_cfg[id_key])
+    if id_key in config:
+        return int(config[id_key])
+    return int(vocab.get(default_name, 0))
 
 
 def build_metadata_blob(config: dict, vocab: dict, tokenizer_cfg: dict) -> bytes:
     layer_types = build_layer_types(config)
-    eos_token = tokenizer_cfg.get("eos_token")
-    eos_token_id = int(vocab.get(eos_token, 0)) if eos_token is not None else 0
     values = [
         int(config["vocab_size"]),
         int(config["hidden_size"]),
@@ -177,10 +340,10 @@ def build_metadata_blob(config: dict, vocab: dict, tokenizer_cfg: dict) -> bytes
         int(bool(config.get("tie_word_embeddings", True))),
         int(bool(config.get("attn_output_gate", True))),
         int(bool(config.get("mamba_ssm_fp32", True))),
-        int(vocab.get("<bos>", 0)),
-        eos_token_id,
-        int(vocab.get("<pad>", 0)),
-        int(vocab.get("<unk>", 0)),
+        lookup_token_id(config, tokenizer_cfg, vocab, "bos_token", "<bos>"),
+        lookup_token_id(config, tokenizer_cfg, vocab, "eos_token", "<eos>"),
+        lookup_token_id(config, tokenizer_cfg, vocab, "pad_token", "<pad>"),
+        lookup_token_id(config, tokenizer_cfg, vocab, "unk_token", "<unk>"),
     ]
     values.extend([0] * 8)
     values.extend(layer_types)
@@ -197,33 +360,294 @@ def build_chat_template_blob(tokenizer_cfg: dict) -> bytes:
     return json.dumps(payload, sort_keys=True).encode("utf-8")
 
 
-def build_pack(hf_dir: Path) -> bytes:
-    config = json.loads((hf_dir / "config.json").read_text())
-    weights = json.loads((hf_dir / "weights.json").read_text())
-    vocab = json.loads((hf_dir / "vocab.json").read_text())
-    tokens, merges, tokenizer_cfg = load_tokenizer_assets(hf_dir)
-    metadata_blob = build_metadata_blob(config, vocab, tokenizer_cfg)
-    tokenizer_blob = build_tokenizer_blob(tokens, merges)
-    chat_blob = build_chat_template_blob(tokenizer_cfg)
+def make_raw_tensor_spec(name: str, shape: list[int], raw: bytes) -> TensorSpec:
+    return TensorSpec(
+        name=name,
+        shape=list(shape),
+        data_size=len(raw),
+        write_data=lambda writer, raw=raw: writer.write(raw),
+    )
 
-    tensor_entries = []
-    tensor_data = bytearray()
+
+def build_json_tensor_specs(config: dict, weights: dict) -> list[TensorSpec]:
+    specs = []
     for name, shape, data in iter_weight_tensors(config, weights):
-        raw = struct.pack(f"<{len(data)}f", *data)
-        tensor_entries.append(
+        raw = np.asarray(data, dtype="<f4").tobytes(order="C")
+        specs.append(make_raw_tensor_spec(name, shape, raw))
+    return specs
+
+
+def build_direct_spec(resolver: SafeTensorResolver, target_name: str, source_name: str) -> TensorSpec:
+    shape = resolver.shape(source_name)
+    return TensorSpec(
+        name=target_name,
+        shape=shape,
+        data_size=prod(shape) * 4,
+        write_data=lambda writer, source_name=source_name: resolver.write_f32(source_name, writer),
+    )
+
+
+def build_concat_rows_spec(
+    resolver: SafeTensorResolver,
+    target_name: str,
+    source_names: list[str],
+) -> TensorSpec:
+    source_shapes = [resolver.shape(name) for name in source_names]
+    if not source_shapes:
+        raise ValueError(f"no source tensors for {target_name}")
+    output_shape = list(source_shapes[0])
+    output_shape[0] = sum(shape[0] for shape in source_shapes)
+
+    def write_data(writer: BinaryIO) -> None:
+        arrays = [resolver.load_f32(name) for name in source_names]
+        merged = np.concatenate(arrays, axis=0)
+        writer.write(np.asarray(merged, dtype="<f4").tobytes(order="C"))
+
+    return TensorSpec(
+        name=target_name,
+        shape=output_shape,
+        data_size=prod(output_shape) * 4,
+        write_data=write_data,
+    )
+
+
+def build_conv1d_spec(
+    resolver: SafeTensorResolver,
+    target_name: str,
+    source_name: str,
+) -> TensorSpec:
+    source_shape = resolver.shape(source_name)
+    output_shape = list(source_shape)
+    if len(output_shape) == 3 and output_shape[1] == 1:
+        output_shape = [output_shape[0], output_shape[2]]
+
+    def write_data(writer: BinaryIO) -> None:
+        array = resolver.load_f32(source_name)
+        if array.ndim == 3 and array.shape[1] == 1:
+            array = array[:, 0, :]
+        writer.write(np.asarray(array, dtype="<f4").tobytes(order="C"))
+
+    return TensorSpec(
+        name=target_name,
+        shape=output_shape,
+        data_size=prod(output_shape) * 4,
+        write_data=write_data,
+    )
+
+
+def build_hf_tensor_specs(config: dict, resolver: SafeTensorResolver) -> list[TensorSpec]:
+    specs = [
+        build_direct_spec(resolver, "embedding", "model.language_model.embed_tokens.weight"),
+        build_direct_spec(resolver, "final_norm.weight", "model.language_model.norm.weight"),
+    ]
+
+    lm_head_candidates = [
+        "lm_head.weight",
+        "model.lm_head.weight",
+        "model.language_model.lm_head.weight",
+    ]
+    for candidate in lm_head_candidates:
+        if resolver.has(candidate):
+            specs.append(build_direct_spec(resolver, "lm_head", candidate))
+            break
+
+    num_layers = int(config.get("num_hidden_layers", 0))
+    layer_types = build_layer_types(config)
+    for layer_index in range(num_layers):
+        base = f"model.language_model.layers.{layer_index}"
+        specs.append(build_direct_spec(
+            resolver,
+            f"layers.{layer_index}.attn_norm.weight",
+            f"{base}.input_layernorm.weight",
+        ))
+        specs.append(build_direct_spec(
+            resolver,
+            f"layers.{layer_index}.mlp_norm.weight",
+            f"{base}.post_attention_layernorm.weight",
+        ))
+        specs.append(build_direct_spec(
+            resolver,
+            f"layers.{layer_index}.mlp.gate_proj",
+            f"{base}.mlp.gate_proj.weight",
+        ))
+        specs.append(build_direct_spec(
+            resolver,
+            f"layers.{layer_index}.mlp.up_proj",
+            f"{base}.mlp.up_proj.weight",
+        ))
+        specs.append(build_direct_spec(
+            resolver,
+            f"layers.{layer_index}.mlp.down_proj",
+            f"{base}.mlp.down_proj.weight",
+        ))
+
+        if layer_types[layer_index] == 1:
+            specs.append(build_direct_spec(
+                resolver,
+                f"layers.{layer_index}.full.q_proj",
+                f"{base}.self_attn.q_proj.weight",
+            ))
+            specs.append(build_direct_spec(
+                resolver,
+                f"layers.{layer_index}.full.k_proj",
+                f"{base}.self_attn.k_proj.weight",
+            ))
+            specs.append(build_direct_spec(
+                resolver,
+                f"layers.{layer_index}.full.v_proj",
+                f"{base}.self_attn.v_proj.weight",
+            ))
+            specs.append(build_direct_spec(
+                resolver,
+                f"layers.{layer_index}.full.o_proj",
+                f"{base}.self_attn.o_proj.weight",
+            ))
+            specs.append(build_direct_spec(
+                resolver,
+                f"layers.{layer_index}.full.q_norm.weight",
+                f"{base}.self_attn.q_norm.weight",
+            ))
+            specs.append(build_direct_spec(
+                resolver,
+                f"layers.{layer_index}.full.k_norm.weight",
+                f"{base}.self_attn.k_norm.weight",
+            ))
+            continue
+
+        specs.append(build_concat_rows_spec(
+            resolver,
+            f"layers.{layer_index}.linear.in_proj_qkvz",
+            [
+                f"{base}.linear_attn.in_proj_qkv.weight",
+                f"{base}.linear_attn.in_proj_z.weight",
+            ],
+        ))
+        specs.append(build_concat_rows_spec(
+            resolver,
+            f"layers.{layer_index}.linear.in_proj_ba",
+            [
+                f"{base}.linear_attn.in_proj_b.weight",
+                f"{base}.linear_attn.in_proj_a.weight",
+            ],
+        ))
+        specs.append(build_conv1d_spec(
+            resolver,
+            f"layers.{layer_index}.linear.conv1d_weight",
+            f"{base}.linear_attn.conv1d.weight",
+        ))
+        specs.append(build_direct_spec(
+            resolver,
+            f"layers.{layer_index}.linear.dt_bias",
+            f"{base}.linear_attn.dt_bias",
+        ))
+        specs.append(build_direct_spec(
+            resolver,
+            f"layers.{layer_index}.linear.a_log",
+            f"{base}.linear_attn.A_log",
+        ))
+        specs.append(build_direct_spec(
+            resolver,
+            f"layers.{layer_index}.linear.norm_weight",
+            f"{base}.linear_attn.norm.weight",
+        ))
+        specs.append(build_direct_spec(
+            resolver,
+            f"layers.{layer_index}.linear.out_proj",
+            f"{base}.linear_attn.out_proj.weight",
+        ))
+
+    return specs
+
+
+def detect_weight_source(hf_dir: Path) -> str:
+    if (hf_dir / "weights.json").exists():
+        return "json"
+    if (hf_dir / "model.safetensors.index.json").exists() or (hf_dir / "model.safetensors").exists():
+        return "safetensors"
+    if list(hf_dir.glob("model.safetensors-*.safetensors")):
+        return "safetensors"
+    raise FileNotFoundError(f"no supported weight source found under {hf_dir}")
+
+
+def load_tensor_specs(hf_dir: Path, config: dict) -> list[TensorSpec]:
+    source = detect_weight_source(hf_dir)
+    if source == "json":
+        weights = json.loads((hf_dir / "weights.json").read_text())
+        return build_json_tensor_specs(config, weights)
+
+    resolver = SafeTensorResolver(hf_dir)
+    try:
+        return build_hf_tensor_specs(config, resolver)
+    except Exception:
+        resolver.close()
+        raise
+
+
+def build_tensor_table_blob(tensor_specs: list[TensorSpec]) -> tuple[bytes, int]:
+    entries = []
+    data_offset = 0
+    for spec in tensor_specs:
+        shape = list(spec.shape)
+        if len(shape) > 4:
+            raise ValueError(f"rank > 4 not supported for {spec.name}")
+        entries.append(
             struct.pack(
                 "<64sII6Q",
-                name.encode("utf-8"),
+                spec.name.encode("utf-8"),
                 TENSOR_DTYPE_F32,
                 len(shape),
                 *(shape + [0] * (4 - len(shape))),
-                len(tensor_data),
-                len(raw),
+                data_offset,
+                spec.data_size,
             )
         )
-        tensor_data.extend(raw)
+        data_offset += spec.data_size
+    return b"".join(entries), data_offset
 
-    tensor_table_blob = b"".join(tensor_entries)
+
+def write_padding(fp: BinaryIO, target_offset: int) -> None:
+    current = fp.tell()
+    if target_offset < current:
+        raise ValueError("target offset moved backwards")
+    if target_offset > current:
+        fp.write(b"\0" * (target_offset - current))
+
+
+def write_buffer(writer: BinaryIO, buffer: memoryview, chunk_bytes: int = 1 << 22) -> None:
+    for offset in range(0, len(buffer), chunk_bytes):
+        writer.write(buffer[offset:offset + chunk_bytes])
+
+
+def decode_tensor_buffer(buffer: memoryview, dtype: str) -> np.ndarray:
+    if dtype == "F32":
+        return np.frombuffer(buffer, dtype="<f4")
+    if dtype == "F16":
+        return np.frombuffer(buffer, dtype="<f2").astype(np.float32)
+    if dtype == "BF16":
+        words = np.frombuffer(buffer, dtype="<u2")
+        return (words.astype(np.uint32) << 16).view("<f4")
+    raise ValueError(f"unsupported safetensors dtype: {dtype}")
+
+
+def load_safetensors_header(path: Path) -> tuple[dict, int]:
+    with path.open("rb") as fp:
+        header_len = struct.unpack("<Q", fp.read(8))[0]
+        header = json.loads(fp.read(header_len))
+    return header, 8 + header_len
+
+
+def write_pack_file(
+    out_path: Path,
+    config: dict,
+    vocab: dict,
+    tokenizer_cfg: dict,
+    tensor_specs: list[TensorSpec],
+    tokenizer_blob: bytes,
+    chat_blob: bytes,
+) -> None:
+    metadata_blob = build_metadata_blob(config, vocab, tokenizer_cfg)
+    tensor_table_blob, tensor_data_size = build_tensor_table_blob(tensor_specs)
+
     header_size = 32
     section_count = 5
     section_table_size = section_count * 24
@@ -234,41 +658,40 @@ def build_pack(hf_dir: Path) -> bytes:
     tensor_table_offset = cursor
     cursor = align_up(cursor + len(tensor_table_blob), 64)
     tensor_data_offset = cursor
-    cursor = align_up(cursor + len(tensor_data), 64)
+    cursor = align_up(cursor + tensor_data_size, 64)
     tokenizer_offset = cursor
     cursor = align_up(cursor + len(tokenizer_blob), 64)
     chat_offset = cursor
-    cursor = align_up(cursor + len(chat_blob), 64)
 
     sections = [
         (SECTION_METADATA, metadata_offset, len(metadata_blob)),
         (SECTION_TENSOR_TABLE, tensor_table_offset, len(tensor_table_blob)),
-        (SECTION_TENSOR_DATA, tensor_data_offset, len(tensor_data)),
+        (SECTION_TENSOR_DATA, tensor_data_offset, tensor_data_size),
         (SECTION_TOKENIZER, tokenizer_offset, len(tokenizer_blob)),
         (SECTION_CHAT_TEMPLATE, chat_offset, len(chat_blob)),
     ]
 
-    out = bytearray(cursor)
-    struct.pack_into(
-        "<QQQQ",
-        out,
-        0,
-        PACK_MAGIC,
-        1,
-        len(tensor_entries),
-        len(sections),
-    )
-    section_cursor = header_size
-    for kind, offset, size in sections:
-        struct.pack_into("<IIQQ", out, section_cursor, kind, 0, offset, size)
-        section_cursor += 24
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("wb") as fp:
+        fp.write(struct.pack("<QQQQ", PACK_MAGIC, 1, len(tensor_specs), len(sections)))
+        for kind, offset, size in sections:
+            fp.write(struct.pack("<IIQQ", kind, 0, offset, size))
 
-    out[metadata_offset:metadata_offset + len(metadata_blob)] = metadata_blob
-    out[tensor_table_offset:tensor_table_offset + len(tensor_table_blob)] = tensor_table_blob
-    out[tensor_data_offset:tensor_data_offset + len(tensor_data)] = tensor_data
-    out[tokenizer_offset:tokenizer_offset + len(tokenizer_blob)] = tokenizer_blob
-    out[chat_offset:chat_offset + len(chat_blob)] = chat_blob
-    return bytes(out)
+        write_padding(fp, metadata_offset)
+        fp.write(metadata_blob)
+        write_padding(fp, tensor_table_offset)
+        fp.write(tensor_table_blob)
+        write_padding(fp, tensor_data_offset)
+        for spec in tensor_specs:
+            start = fp.tell()
+            spec.write_data(fp)
+            written = fp.tell() - start
+            if written != spec.data_size:
+                raise ValueError(f"wrote {written} bytes for {spec.name}, expected {spec.data_size}")
+        write_padding(fp, tokenizer_offset)
+        fp.write(tokenizer_blob)
+        write_padding(fp, chat_offset)
+        fp.write(chat_blob)
 
 
 def main() -> int:
@@ -283,7 +706,19 @@ def main() -> int:
             Path(args.chat_meta_out) if args.chat_meta_out else None,
         )
     if hf_dir and args.out:
-        Path(args.out).write_bytes(build_pack(hf_dir))
+        config = load_model_config(hf_dir)
+        vocab = json.loads((hf_dir / "vocab.json").read_text())
+        tokens, merges, tokenizer_cfg = load_tokenizer_assets(hf_dir)
+        tensor_specs = load_tensor_specs(hf_dir, config)
+        write_pack_file(
+            Path(args.out),
+            config,
+            vocab,
+            tokenizer_cfg,
+            tensor_specs,
+            build_tokenizer_blob(tokens, merges),
+            build_chat_template_blob(tokenizer_cfg),
+        )
 
     return 0
 

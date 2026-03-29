@@ -1,6 +1,7 @@
 import subprocess
 from pathlib import Path
 import struct
+import json
 
 
 def test_legacy_qw35tiny1_format_rejected(tmp_path):
@@ -73,3 +74,56 @@ def test_pack_real_model_smoke(tmp_path):
     assert 2 in kinds
     assert 3 in kinds
     assert 4 in kinds
+
+
+def test_tied_embedding_pack_runs_without_lm_head(tmp_path):
+    hf_dir = tmp_path / "hf_tied"
+    hf_dir.mkdir()
+
+    config = json.loads(Path("tests/fixtures/hf_tiny/config.json").read_text())
+    vocab = json.loads(Path("tests/fixtures/hf_tiny/vocab.json").read_text())
+    tokenizer_config = json.loads(Path("tests/fixtures/hf_tiny/tokenizer_config.json").read_text())
+    weights = json.loads(Path("tests/fixtures/hf_tiny/weights.json").read_text())
+    weights.pop("lm_head")
+
+    (hf_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    (hf_dir / "vocab.json").write_text(json.dumps(vocab), encoding="utf-8")
+    (hf_dir / "tokenizer_config.json").write_text(json.dumps(tokenizer_config), encoding="utf-8")
+    (hf_dir / "weights.json").write_text(json.dumps(weights), encoding="utf-8")
+    (hf_dir / "merges.txt").write_text(Path("tests/fixtures/hf_tiny/merges.txt").read_text(), encoding="utf-8")
+
+    packed = tmp_path / "tied.qw35"
+    pack = subprocess.run(
+        [
+            "python3",
+            "tools/pack_model.py",
+            "--hf-dir",
+            str(hf_dir),
+            "--out",
+            str(packed),
+            "--out-dir",
+            str(tmp_path / "artifacts"),
+            "--text-only",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert pack.returncode == 0, pack.stderr
+
+    run = subprocess.run(
+        [
+            "./build/qw35_cli",
+            "--model",
+            str(packed),
+            "--prompt",
+            "hello",
+            "--max-new-tokens",
+            "1",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "1"
