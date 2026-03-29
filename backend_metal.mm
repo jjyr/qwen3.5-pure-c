@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -25,6 +26,9 @@ typedef struct qw35_metal_context_s {
     size_t staging_input_capacity;
     id<MTLBuffer> staging_output;
     size_t staging_output_capacity;
+    const void *mapping_base;
+    size_t mapping_size;
+    size_t page_size;
 } qw35_metal_context_t;
 
 static qw35_metal_runtime_t g_qw35_metal_runtime = {};
@@ -49,6 +53,77 @@ extern "C" bool qw35_backend_metal_use_gemm_nt(size_t m, size_t n, size_t k) {
         return false;
     }
     return n >= 3U * k;
+}
+
+extern "C" bool qw35_backend_metal_can_alias_bytes(const void *ptr, size_t bytes, size_t page_size) {
+    uintptr_t address;
+
+    if (ptr == NULL || bytes == 0U || page_size == 0U) {
+        return false;
+    }
+
+    address = (uintptr_t)ptr;
+    return address % (uintptr_t)page_size == 0U && bytes % page_size == 0U;
+}
+
+extern "C" bool qw35_backend_metal_alias_mapped_range(
+    const void *mapping_base,
+    size_t mapping_size,
+    const void *ptr,
+    size_t bytes,
+    size_t page_size,
+    const void **out_alias_base,
+    size_t *out_alias_length,
+    size_t *out_alias_offset) {
+    uintptr_t mapping_begin;
+    uintptr_t mapping_end;
+    uintptr_t ptr_begin;
+    uintptr_t ptr_end;
+    uintptr_t alias_begin;
+    size_t alias_offset;
+    size_t alias_length;
+    size_t rounded;
+
+    if (mapping_base == NULL || ptr == NULL || bytes == 0U || page_size == 0U ||
+        out_alias_base == NULL || out_alias_length == NULL || out_alias_offset == NULL) {
+        return false;
+    }
+
+    mapping_begin = (uintptr_t)mapping_base;
+    ptr_begin = (uintptr_t)ptr;
+    if (mapping_begin % (uintptr_t)page_size != 0U || ptr_begin < mapping_begin) {
+        return false;
+    }
+    if (mapping_size > (size_t)(UINTPTR_MAX - mapping_begin)) {
+        return false;
+    }
+    mapping_end = mapping_begin + mapping_size;
+    if (bytes > (size_t)(UINTPTR_MAX - ptr_begin)) {
+        return false;
+    }
+    ptr_end = ptr_begin + bytes;
+    if (ptr_end > mapping_end) {
+        return false;
+    }
+
+    alias_begin = ptr_begin - (ptr_begin % (uintptr_t)page_size);
+    alias_offset = (size_t)(ptr_begin - alias_begin);
+    if (alias_offset > SIZE_MAX - bytes) {
+        return false;
+    }
+    rounded = alias_offset + bytes;
+    if (rounded > SIZE_MAX - (page_size - 1U)) {
+        return false;
+    }
+    alias_length = ((rounded + page_size - 1U) / page_size) * page_size;
+    if (alias_begin < mapping_begin || alias_length > (size_t)(mapping_end - alias_begin)) {
+        return false;
+    }
+
+    *out_alias_base = (const void *)alias_begin;
+    *out_alias_length = alias_length;
+    *out_alias_offset = alias_offset;
+    return true;
 }
 
 static double qw35_backend_profile_start(const qw35_backend_t *backend) {
@@ -185,30 +260,69 @@ static id<MTLBuffer> qw35_metal_ensure_staging_buffer(
 static id<MTLBuffer> qw35_metal_get_weight_buffer(
     qw35_metal_context_t *ctx,
     const float *weights,
-    size_t bytes) {
+    size_t bytes,
+    NSUInteger *out_offset) {
     NSNumber *key;
-    id<MTLBuffer> buffer;
+    NSDictionary *entry;
+    id<MTLBuffer> buffer = nil;
+    NSUInteger offset = 0U;
 
-    if (ctx == NULL || weights == NULL || bytes == 0U) {
+    if (ctx == NULL || weights == NULL || bytes == 0U || out_offset == NULL) {
         return nil;
     }
 
     key = [NSNumber numberWithUnsignedLongLong:(unsigned long long)(uintptr_t)weights];
-    buffer = (id<MTLBuffer>)[ctx->weight_buffers objectForKey:key];
-    if (buffer != nil) {
-        return buffer;
+    entry = (NSDictionary *)[ctx->weight_buffers objectForKey:key];
+    if (entry != nil) {
+        *out_offset = (NSUInteger)[[entry objectForKey:@"offset"] unsignedLongLongValue];
+        return (id<MTLBuffer>)[entry objectForKey:@"buffer"];
     }
 
-    buffer = [ctx->runtime->device newBufferWithBytes:weights
-                                               length:bytes
-                                              options:MTLResourceStorageModeShared];
+    {
+        const void *alias_base = NULL;
+        size_t alias_length = 0U;
+        size_t alias_offset = 0U;
+
+        if (qw35_backend_metal_alias_mapped_range(
+                ctx->mapping_base,
+                ctx->mapping_size,
+                weights,
+                bytes,
+                ctx->page_size,
+                &alias_base,
+                &alias_length,
+                &alias_offset)) {
+            buffer = [ctx->runtime->device newBufferWithBytesNoCopy:(void *)alias_base
+                                                             length:alias_length
+                                                            options:MTLResourceStorageModeShared
+                                                        deallocator:nil];
+            offset = (NSUInteger)alias_offset;
+        }
+    }
+    if (buffer == nil && qw35_backend_metal_can_alias_bytes(weights, bytes, ctx->page_size)) {
+        buffer = [ctx->runtime->device newBufferWithBytesNoCopy:(void *)weights
+                                                         length:bytes
+                                                        options:MTLResourceStorageModeShared
+                                                    deallocator:nil];
+    }
+    if (buffer == nil) {
+        buffer = [ctx->runtime->device newBufferWithBytes:weights
+                                                   length:bytes
+                                                  options:MTLResourceStorageModeShared];
+        offset = 0U;
+    }
     if (buffer == nil) {
         return nil;
     }
 
-    [ctx->weight_buffers setObject:buffer forKey:key];
+    [ctx->weight_buffers setObject:@{
+        @"buffer": buffer,
+        @"offset": [NSNumber numberWithUnsignedLongLong:(unsigned long long)offset],
+    } forKey:key];
     [buffer release];
-    return (id<MTLBuffer>)[ctx->weight_buffers objectForKey:key];
+    entry = (NSDictionary *)[ctx->weight_buffers objectForKey:key];
+    *out_offset = (NSUInteger)[[entry objectForKey:@"offset"] unsignedLongLongValue];
+    return (id<MTLBuffer>)[entry objectForKey:@"buffer"];
 }
 
 static MPSMatrixMultiplication *qw35_metal_get_matmul_kernel(
@@ -257,14 +371,17 @@ static int qw35_metal_run_matrix_multiplication(
     qw35_metal_context_t *ctx,
     MPSMatrixMultiplication *kernel,
     id<MTLBuffer> left_buffer,
+    NSUInteger left_offset,
     NSUInteger left_rows,
     NSUInteger left_columns,
     NSUInteger left_row_bytes,
     id<MTLBuffer> right_buffer,
+    NSUInteger right_offset,
     NSUInteger right_rows,
     NSUInteger right_columns,
     NSUInteger right_row_bytes,
     id<MTLBuffer> output_buffer,
+    NSUInteger output_offset,
     NSUInteger output_rows,
     NSUInteger output_columns,
     NSUInteger output_row_bytes) {
@@ -293,9 +410,15 @@ static int qw35_metal_run_matrix_multiplication(
                                                             columns:output_columns
                                                            rowBytes:output_row_bytes
                                                            dataType:MPSDataTypeFloat32];
-        left_matrix = [[[MPSMatrix alloc] initWithBuffer:left_buffer descriptor:left_desc] autorelease];
-        right_matrix = [[[MPSMatrix alloc] initWithBuffer:right_buffer descriptor:right_desc] autorelease];
-        output_matrix = [[[MPSMatrix alloc] initWithBuffer:output_buffer descriptor:output_desc] autorelease];
+        left_matrix = [[[MPSMatrix alloc] initWithBuffer:left_buffer
+                                                  offset:left_offset
+                                              descriptor:left_desc] autorelease];
+        right_matrix = [[[MPSMatrix alloc] initWithBuffer:right_buffer
+                                                   offset:right_offset
+                                               descriptor:right_desc] autorelease];
+        output_matrix = [[[MPSMatrix alloc] initWithBuffer:output_buffer
+                                                    offset:output_offset
+                                                descriptor:output_desc] autorelease];
         command_buffer = [ctx->runtime->queue commandBuffer];
 
         if (left_matrix == nil || right_matrix == nil || output_matrix == nil || command_buffer == nil) {
@@ -317,6 +440,23 @@ static qw35_metal_context_t *qw35_metal_context_from_backend(const qw35_backend_
         return NULL;
     }
     return (qw35_metal_context_t *)backend->state;
+}
+
+extern "C" void qw35_backend_set_pack_mapping(
+    qw35_backend_t *backend,
+    const void *mapping_base,
+    size_t mapping_size,
+    size_t page_size) {
+    qw35_metal_context_t *ctx = qw35_metal_context_from_backend(backend);
+
+    if (ctx == NULL) {
+        return;
+    }
+    ctx->mapping_base = mapping_base;
+    ctx->mapping_size = mapping_size;
+    if (page_size > 0U) {
+        ctx->page_size = page_size;
+    }
 }
 
 static void qw35_backend_destroy_metal(qw35_backend_t *backend) {
@@ -373,6 +513,7 @@ static void qw35_metal_gemm_f32_nt_experimental(
     id<MTLBuffer> activation_buffer;
     id<MTLBuffer> weight_buffer;
     id<MTLBuffer> output_buffer;
+    NSUInteger weight_offset = 0U;
     MPSMatrixMultiplication *kernel;
     size_t activation_bytes;
     size_t weight_bytes;
@@ -401,7 +542,7 @@ static void qw35_metal_gemm_f32_nt_experimental(
         &ctx->staging_output,
         &ctx->staging_output_capacity,
         output_bytes);
-    weight_buffer = qw35_metal_get_weight_buffer(ctx, b, weight_bytes);
+    weight_buffer = qw35_metal_get_weight_buffer(ctx, b, weight_bytes, &weight_offset);
     kernel = qw35_metal_get_matmul_kernel(ctx, NO, YES, (NSUInteger)m, (NSUInteger)n, (NSUInteger)k);
 
     if (activation_buffer == nil || output_buffer == nil || weight_buffer == nil || kernel == nil) {
@@ -417,14 +558,17 @@ static void qw35_metal_gemm_f32_nt_experimental(
             ctx,
             kernel,
             activation_buffer,
+            0U,
             (NSUInteger)m,
             (NSUInteger)k,
             (NSUInteger)(k * sizeof(float)),
             weight_buffer,
+            weight_offset,
             (NSUInteger)n,
             (NSUInteger)k,
             (NSUInteger)(k * sizeof(float)),
             output_buffer,
+            0U,
             (NSUInteger)m,
             (NSUInteger)n,
             (NSUInteger)(n * sizeof(float)))) {
@@ -482,6 +626,7 @@ static void qw35_metal_gemv_f32_experimental(
     id<MTLBuffer> weight_buffer;
     id<MTLBuffer> vector_buffer;
     id<MTLBuffer> output_buffer;
+    NSUInteger weight_offset = 0U;
     MPSMatrixMultiplication *kernel;
     size_t weight_bytes;
     size_t vector_bytes;
@@ -500,7 +645,7 @@ static void qw35_metal_gemv_f32_experimental(
     weight_bytes = m * k * sizeof(float);
     vector_bytes = k * sizeof(float);
     output_bytes = m * sizeof(float);
-    weight_buffer = qw35_metal_get_weight_buffer(ctx, a, weight_bytes);
+    weight_buffer = qw35_metal_get_weight_buffer(ctx, a, weight_bytes, &weight_offset);
     vector_buffer = qw35_metal_ensure_staging_buffer(
         ctx->runtime,
         &ctx->staging_input,
@@ -526,14 +671,17 @@ static void qw35_metal_gemv_f32_experimental(
             ctx,
             kernel,
             weight_buffer,
+            weight_offset,
             (NSUInteger)m,
             (NSUInteger)k,
             (NSUInteger)(k * sizeof(float)),
             vector_buffer,
+            0U,
             (NSUInteger)k,
             1U,
             (NSUInteger)sizeof(float),
             output_buffer,
+            0U,
             (NSUInteger)m,
             1U,
             (NSUInteger)sizeof(float))) {
@@ -551,6 +699,7 @@ static void qw35_metal_gemv_f32_experimental(
 extern "C" qw35_status_t qw35_backend_init_metal(qw35_backend_t *backend) {
     qw35_metal_context_t *ctx;
     const qw35_metal_runtime_t *runtime = qw35_metal_runtime();
+    long page_size;
 
     if (backend == NULL || runtime == NULL) {
         return QW35_ERR_INVALID_ARGUMENT;
@@ -565,6 +714,10 @@ extern "C" qw35_status_t qw35_backend_init_metal(qw35_backend_t *backend) {
     }
 
     ctx->runtime = runtime;
+    page_size = sysconf(_SC_PAGESIZE);
+    if (page_size > 0L) {
+        ctx->page_size = (size_t)page_size;
+    }
     ctx->weight_buffers = [[NSMutableDictionary alloc] init];
     ctx->matmul_kernels = [[NSMutableDictionary alloc] init];
     if (ctx->weight_buffers == nil || ctx->matmul_kernels == nil) {

@@ -31,6 +31,11 @@ static void qw35_session_bind_profiler(qw35_session_t *session) {
         return;
     }
     session->model.backend.profile = &session->profile;
+    qw35_backend_set_pack_mapping(
+        &session->model.backend,
+        session->model.pack.mapping_base,
+        session->model.pack.mapping_size,
+        session->model.pack.page_size);
 }
 
 qw35_status_t qw35_session_open(const char *model_path, qw35_session_t *out) {

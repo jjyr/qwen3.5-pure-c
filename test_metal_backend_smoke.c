@@ -4,6 +4,40 @@
 #include <stdlib.h>
 
 int main(void) {
+    void *page_aligned_ptr = NULL;
+    unsigned char *misaligned_ptr;
+    const void *alias_base = NULL;
+    size_t alias_length = 0U;
+    size_t alias_offset = 0U;
+
+    assert(posix_memalign(&page_aligned_ptr, 4096U, 8192U) == 0);
+    misaligned_ptr = (unsigned char *)page_aligned_ptr + 4U;
+    assert(qw35_backend_metal_can_alias_bytes(page_aligned_ptr, 4096U, 4096U));
+    assert(!qw35_backend_metal_can_alias_bytes(misaligned_ptr, 4096U, 4096U));
+    assert(!qw35_backend_metal_can_alias_bytes(page_aligned_ptr, 4095U, 4096U));
+    assert(qw35_backend_metal_alias_mapped_range(
+        page_aligned_ptr,
+        8192U,
+        (const unsigned char *)page_aligned_ptr + 64U,
+        4096U,
+        4096U,
+        &alias_base,
+        &alias_length,
+        &alias_offset));
+    assert(alias_base == page_aligned_ptr);
+    assert(alias_length == 8192U);
+    assert(alias_offset == 64U);
+    assert(!qw35_backend_metal_alias_mapped_range(
+        page_aligned_ptr,
+        4096U,
+        misaligned_ptr,
+        4096U,
+        4096U,
+        &alias_base,
+        &alias_length,
+        &alias_offset));
+    free(page_aligned_ptr);
+
     unsetenv("QW35_METAL_GEMV");
     assert(!qw35_backend_metal_use_gemv_default());
     assert(setenv("QW35_METAL_GEMV", "1", 1) == 0);

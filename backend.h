@@ -63,6 +63,21 @@ qw35_status_t qw35_backend_parity_check(void);
 bool qw35_backend_metal_available(void);
 bool qw35_backend_metal_use_gemv_default(void);
 bool qw35_backend_metal_use_gemm_nt(size_t m, size_t n, size_t k);
+bool qw35_backend_metal_can_alias_bytes(const void *ptr, size_t bytes, size_t page_size);
+bool qw35_backend_metal_alias_mapped_range(
+    const void *mapping_base,
+    size_t mapping_size,
+    const void *ptr,
+    size_t bytes,
+    size_t page_size,
+    const void **out_alias_base,
+    size_t *out_alias_length,
+    size_t *out_alias_offset);
+void qw35_backend_set_pack_mapping(
+    qw35_backend_t *backend,
+    const void *mapping_base,
+    size_t mapping_size,
+    size_t page_size);
 
 #ifdef __cplusplus
 }
