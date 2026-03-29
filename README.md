@@ -80,6 +80,22 @@ For an interactive REPL, add `--interactive`. In chat mode the same session stay
 
 For throughput reporting, add `--stats`. Each turn prints `prompt_tokens`, `generated_tokens`, `prefill_tok_s`, and `decode_tok_s` to `stderr`.
 
+For repeatable performance measurements, use `qw35_bench`. It runs warmup iterations, repeats the same prompt multiple times, and reports per-run plus aggregate `prefill`, `decode`, `wall`, and `tok/s` statistics.
+
+Example benchmark run:
+
+```bash
+./build/qw35_bench \
+  --backend accelerate \
+  --model build/model-cache/Qwen3.5-2B-text.qw35 \
+  --prompt "Hello, who are you?" \
+  --max-new-tokens 32 \
+  --runs 5 \
+  --warmup 1
+```
+
+For chat-template benchmarking, add `--chat` and optionally `--system`.
+
 Example with the local 2B model directory:
 
 ```bash

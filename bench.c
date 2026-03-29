@@ -1,0 +1,468 @@
+#include "backend.h"
+#include "session.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+typedef struct qw35_bench_run_s {
+    size_t prompt_tokens;
+    size_t decode_steps;
+    double prefill_seconds;
+    double decode_seconds;
+    double wall_seconds;
+} qw35_bench_run_t;
+
+typedef struct qw35_metric_summary_s {
+    double avg;
+    double min;
+    double max;
+    double stddev;
+} qw35_metric_summary_t;
+
+static double qw35_now_seconds(void) {
+    struct timespec ts;
+
+    timespec_get(&ts, TIME_UTC);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1000000000.0;
+}
+
+static char *qw35_build_chat_prompt(const char *system_prompt, const char *user_prompt) {
+    static const char *assistant_prefix = "<|im_start|>assistant\n<think>\n\n</think>\n\n";
+    const char *system_head = "<|im_start|>system\n";
+    const char *user_head = "<|im_start|>user\n";
+    const char *im_end = "<|im_end|>\n";
+    size_t total = strlen(user_head) + strlen(user_prompt) + strlen(im_end) + strlen(assistant_prefix) + 1U;
+    char *buffer;
+
+    if (system_prompt != NULL && system_prompt[0] != '\0') {
+        total += strlen(system_head) + strlen(system_prompt) + strlen(im_end);
+    }
+
+    buffer = (char *)calloc(total, sizeof(char));
+    if (buffer == NULL) {
+        return NULL;
+    }
+
+    if (system_prompt != NULL && system_prompt[0] != '\0') {
+        strcat(buffer, system_head);
+        strcat(buffer, system_prompt);
+        strcat(buffer, im_end);
+    }
+    strcat(buffer, user_head);
+    strcat(buffer, user_prompt);
+    strcat(buffer, im_end);
+    strcat(buffer, assistant_prefix);
+    return buffer;
+}
+
+static int qw35_backend_kind_from_name(const char *name, qw35_backend_kind_t *out_kind) {
+    if (name == NULL || out_kind == NULL) {
+        return 0;
+    }
+    if (strcmp(name, "ref") == 0) {
+        *out_kind = QW35_BACKEND_REF;
+        return 1;
+    }
+    if (strcmp(name, "accelerate") == 0) {
+        *out_kind = QW35_BACKEND_ACCELERATE;
+        return 1;
+    }
+    return 0;
+}
+
+static int qw35_parse_non_negative(const char *text, int *out_value) {
+    char *endptr;
+    long parsed;
+
+    if (text == NULL || out_value == NULL) {
+        return 0;
+    }
+
+    parsed = strtol(text, &endptr, 10);
+    if (endptr == text || *endptr != '\0' || parsed < 0L || parsed > 2147483647L) {
+        return 0;
+    }
+
+    *out_value = (int)parsed;
+    return 1;
+}
+
+static int qw35_encode_prompt(
+    const qw35_tokenizer_t *tokenizer,
+    const char *prompt,
+    int **out_ids,
+    size_t *out_count) {
+    size_t capacity;
+    int *ids;
+
+    if (tokenizer == NULL || prompt == NULL || out_ids == NULL || out_count == NULL) {
+        return 0;
+    }
+
+    capacity = strlen(prompt) + 8U;
+    if (capacity == 8U) {
+        return 0;
+    }
+
+    while (capacity <= (1U << 20U)) {
+        ids = (int *)calloc(capacity, sizeof(int));
+        if (ids == NULL) {
+            return 0;
+        }
+        if (qw35_tokenizer_encode(tokenizer, prompt, ids, capacity, out_count) == QW35_OK) {
+            *out_ids = ids;
+            return 1;
+        }
+        free(ids);
+        capacity *= 2U;
+    }
+
+    return 0;
+}
+
+static int qw35_run_benchmark_once(
+    const char *model_path,
+    const char *prompt,
+    qw35_backend_kind_t backend_kind,
+    int max_new_tokens,
+    int chat_mode,
+    qw35_bench_run_t *out_stats) {
+    qw35_session_t session = {0};
+    int *ids = NULL;
+    size_t prompt_tokens = 0U;
+    int im_end_id = -1;
+    int step;
+    double prefill_start;
+    double prefill_end;
+    double decode_start;
+    double decode_end;
+
+    if (model_path == NULL || prompt == NULL || out_stats == NULL || max_new_tokens < 0) {
+        return 0;
+    }
+
+    memset(out_stats, 0, sizeof(*out_stats));
+    if (qw35_session_open_with_backend_kind(model_path, backend_kind, &session) != QW35_OK) {
+        return 0;
+    }
+
+    if (!qw35_encode_prompt(&session.tokenizer, prompt, &ids, &prompt_tokens)) {
+        qw35_session_close(&session);
+        return 0;
+    }
+
+    prefill_start = qw35_now_seconds();
+    if (qw35_session_prefill_ids(&session, ids, prompt_tokens) != QW35_OK) {
+        free(ids);
+        qw35_session_close(&session);
+        return 0;
+    }
+    prefill_end = qw35_now_seconds();
+
+    if (chat_mode) {
+        im_end_id = qw35_tokenizer_find_token_id(&session.tokenizer, "<|im_end|>");
+    }
+    if (qw35_session_prepare_generation(&session, (size_t)max_new_tokens) != QW35_OK) {
+        free(ids);
+        qw35_session_close(&session);
+        return 0;
+    }
+
+    decode_start = qw35_now_seconds();
+    for (step = 0; step < max_new_tokens; ++step) {
+        int token = qw35_session_decode_next(&session);
+
+        if (token < 0) {
+            break;
+        }
+        ++out_stats->decode_steps;
+        if (chat_mode && token == im_end_id) {
+            break;
+        }
+    }
+    decode_end = qw35_now_seconds();
+
+    out_stats->prompt_tokens = prompt_tokens;
+    out_stats->prefill_seconds = prefill_end - prefill_start;
+    out_stats->decode_seconds = decode_end - decode_start;
+    out_stats->wall_seconds = out_stats->prefill_seconds + out_stats->decode_seconds;
+
+    free(ids);
+    qw35_session_close(&session);
+    return 1;
+}
+
+static char *qw35_dup_string(const char *text) {
+    size_t size;
+    char *copy;
+
+    if (text == NULL) {
+        return NULL;
+    }
+    size = strlen(text) + 1U;
+    copy = (char *)calloc(size, sizeof(char));
+    if (copy == NULL) {
+        return NULL;
+    }
+    memcpy(copy, text, size);
+    return copy;
+}
+
+static qw35_metric_summary_t qw35_summarize_metric(const double *values, size_t count) {
+    qw35_metric_summary_t summary = {0};
+    double variance = 0.0;
+    size_t i;
+
+    if (values == NULL || count == 0U) {
+        return summary;
+    }
+
+    summary.min = values[0];
+    summary.max = values[0];
+    for (i = 0; i < count; ++i) {
+        summary.avg += values[i];
+        if (values[i] < summary.min) {
+            summary.min = values[i];
+        }
+        if (values[i] > summary.max) {
+            summary.max = values[i];
+        }
+    }
+    summary.avg /= (double)count;
+
+    for (i = 0; i < count; ++i) {
+        double delta = values[i] - summary.avg;
+        variance += delta * delta;
+    }
+    summary.stddev = sqrt(variance / (double)count);
+    return summary;
+}
+
+static void qw35_print_summary_line(const char *name, qw35_metric_summary_t summary) {
+    printf(
+        "%s_avg=%.6f %s_min=%.6f %s_max=%.6f %s_stddev=%.6f\n",
+        name,
+        summary.avg,
+        name,
+        summary.min,
+        name,
+        summary.max,
+        name,
+        summary.stddev);
+}
+
+static void qw35_print_help(void) {
+    puts("qw35_bench");
+    puts("  --model <path>");
+    puts("  --prompt <text>");
+    puts("  --chat");
+    puts("  --system <text>");
+    puts("  --backend <name>");
+    puts("  --max-new-tokens <n>");
+    puts("  --runs <n>");
+    puts("  --warmup <n>");
+}
+
+int main(int argc, char **argv) {
+    const char *model_path = NULL;
+    const char *prompt = NULL;
+    const char *system_prompt = "You are a helpful assistant.";
+    const char *backend_name = "accelerate";
+    qw35_backend_kind_t backend_kind = QW35_BACKEND_REF;
+    qw35_bench_run_t *runs = NULL;
+    double *prefill_tok_s = NULL;
+    double *decode_tok_s = NULL;
+    double *prefill_seconds = NULL;
+    double *decode_seconds = NULL;
+    double *wall_seconds = NULL;
+    double *prompt_tokens = NULL;
+    double *decode_steps = NULL;
+    char *bench_prompt = NULL;
+    int chat_mode = 0;
+    int max_new_tokens = 32;
+    int run_count = 5;
+    int warmup_count = 1;
+    int i;
+
+    for (i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--help") == 0) {
+            qw35_print_help();
+            return 0;
+        }
+        if (strcmp(argv[i], "--chat") == 0) {
+            chat_mode = 1;
+            continue;
+        }
+        if (strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
+            model_path = argv[++i];
+            continue;
+        }
+        if (strcmp(argv[i], "--prompt") == 0 && i + 1 < argc) {
+            prompt = argv[++i];
+            continue;
+        }
+        if (strcmp(argv[i], "--system") == 0 && i + 1 < argc) {
+            system_prompt = argv[++i];
+            continue;
+        }
+        if (strcmp(argv[i], "--backend") == 0 && i + 1 < argc) {
+            backend_name = argv[++i];
+            continue;
+        }
+        if (strcmp(argv[i], "--max-new-tokens") == 0 && i + 1 < argc) {
+            if (!qw35_parse_non_negative(argv[++i], &max_new_tokens)) {
+                fprintf(stderr, "invalid --max-new-tokens\n");
+                return 1;
+            }
+            continue;
+        }
+        if (strcmp(argv[i], "--runs") == 0 && i + 1 < argc) {
+            if (!qw35_parse_non_negative(argv[++i], &run_count) || run_count == 0) {
+                fprintf(stderr, "invalid --runs\n");
+                return 1;
+            }
+            continue;
+        }
+        if (strcmp(argv[i], "--warmup") == 0 && i + 1 < argc) {
+            if (!qw35_parse_non_negative(argv[++i], &warmup_count)) {
+                fprintf(stderr, "invalid --warmup\n");
+                return 1;
+            }
+            continue;
+        }
+    }
+
+    if (model_path == NULL) {
+        fprintf(stderr, "missing --model\n");
+        return 1;
+    }
+    if (prompt == NULL) {
+        fprintf(stderr, "missing --prompt\n");
+        return 1;
+    }
+    if (!qw35_backend_kind_from_name(backend_name, &backend_kind)) {
+        fprintf(stderr, "unsupported --backend\n");
+        return 1;
+    }
+
+    if (chat_mode) {
+        bench_prompt = qw35_build_chat_prompt(system_prompt, prompt);
+    } else {
+        bench_prompt = qw35_dup_string(prompt);
+    }
+    if (bench_prompt == NULL) {
+        fprintf(stderr, "failed to build benchmark prompt\n");
+        return 1;
+    }
+
+    runs = (qw35_bench_run_t *)calloc((size_t)run_count, sizeof(qw35_bench_run_t));
+    prefill_tok_s = (double *)calloc((size_t)run_count, sizeof(double));
+    decode_tok_s = (double *)calloc((size_t)run_count, sizeof(double));
+    prefill_seconds = (double *)calloc((size_t)run_count, sizeof(double));
+    decode_seconds = (double *)calloc((size_t)run_count, sizeof(double));
+    wall_seconds = (double *)calloc((size_t)run_count, sizeof(double));
+    prompt_tokens = (double *)calloc((size_t)run_count, sizeof(double));
+    decode_steps = (double *)calloc((size_t)run_count, sizeof(double));
+    if (runs == NULL || prefill_tok_s == NULL || decode_tok_s == NULL ||
+        prefill_seconds == NULL || decode_seconds == NULL || wall_seconds == NULL ||
+        prompt_tokens == NULL || decode_steps == NULL) {
+        free(bench_prompt);
+        free(runs);
+        free(prefill_tok_s);
+        free(decode_tok_s);
+        free(prefill_seconds);
+        free(decode_seconds);
+        free(wall_seconds);
+        free(prompt_tokens);
+        free(decode_steps);
+        fprintf(stderr, "failed to allocate benchmark buffers\n");
+        return 1;
+    }
+
+    for (i = 0; i < warmup_count; ++i) {
+        qw35_bench_run_t warmup = {0};
+        if (!qw35_run_benchmark_once(model_path, bench_prompt, backend_kind, max_new_tokens, chat_mode, &warmup)) {
+            fprintf(stderr, "benchmark warmup failed\n");
+            free(bench_prompt);
+            free(runs);
+            free(prefill_tok_s);
+            free(decode_tok_s);
+            free(prefill_seconds);
+            free(decode_seconds);
+            free(wall_seconds);
+            free(prompt_tokens);
+            free(decode_steps);
+            return 1;
+        }
+    }
+
+    printf(
+        "bench: backend=%s runs=%d warmup=%d chat=%d max_new_tokens=%d\n",
+        backend_name,
+        run_count,
+        warmup_count,
+        chat_mode,
+        max_new_tokens);
+
+    for (i = 0; i < run_count; ++i) {
+        if (!qw35_run_benchmark_once(model_path, bench_prompt, backend_kind, max_new_tokens, chat_mode, runs + i)) {
+            fprintf(stderr, "benchmark run failed\n");
+            free(bench_prompt);
+            free(runs);
+            free(prefill_tok_s);
+            free(decode_tok_s);
+            free(prefill_seconds);
+            free(decode_seconds);
+            free(wall_seconds);
+            free(prompt_tokens);
+            free(decode_steps);
+            return 1;
+        }
+
+        prompt_tokens[i] = (double)runs[i].prompt_tokens;
+        decode_steps[i] = (double)runs[i].decode_steps;
+        prefill_seconds[i] = runs[i].prefill_seconds;
+        decode_seconds[i] = runs[i].decode_seconds;
+        wall_seconds[i] = runs[i].wall_seconds;
+        if (runs[i].prefill_seconds > 0.0) {
+            prefill_tok_s[i] = (double)runs[i].prompt_tokens / runs[i].prefill_seconds;
+        }
+        if (runs[i].decode_seconds > 0.0) {
+            decode_tok_s[i] = (double)runs[i].decode_steps / runs[i].decode_seconds;
+        }
+
+        printf(
+            "run %d: prompt_tokens=%zu decode_steps=%zu prefill_s=%.6f decode_s=%.6f wall_s=%.6f prefill_tok_s=%.2f decode_tok_s=%.2f\n",
+            i + 1,
+            runs[i].prompt_tokens,
+            runs[i].decode_steps,
+            runs[i].prefill_seconds,
+            runs[i].decode_seconds,
+            runs[i].wall_seconds,
+            prefill_tok_s[i],
+            decode_tok_s[i]);
+    }
+
+    printf("summary:\n");
+    qw35_print_summary_line("prompt_tokens", qw35_summarize_metric(prompt_tokens, (size_t)run_count));
+    qw35_print_summary_line("decode_steps", qw35_summarize_metric(decode_steps, (size_t)run_count));
+    qw35_print_summary_line("prefill_s", qw35_summarize_metric(prefill_seconds, (size_t)run_count));
+    qw35_print_summary_line("decode_s", qw35_summarize_metric(decode_seconds, (size_t)run_count));
+    qw35_print_summary_line("wall_s", qw35_summarize_metric(wall_seconds, (size_t)run_count));
+    qw35_print_summary_line("prefill_tok_s", qw35_summarize_metric(prefill_tok_s, (size_t)run_count));
+    qw35_print_summary_line("decode_tok_s", qw35_summarize_metric(decode_tok_s, (size_t)run_count));
+
+    free(bench_prompt);
+    free(runs);
+    free(prefill_tok_s);
+    free(decode_tok_s);
+    free(prefill_seconds);
+    free(decode_seconds);
+    free(wall_seconds);
+    free(prompt_tokens);
+    free(decode_steps);
+    return 0;
+}

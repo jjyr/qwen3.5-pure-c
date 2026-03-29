@@ -37,6 +37,7 @@ COMMON_C_SRCS := \
 ACCELERATE_C_SRCS := backend_accelerate.c
 METAL_MM_SRCS := backend_metal.mm
 CLI_SRCS := main.c
+BENCH_SRCS := bench.c
 
 TEST_SRCS := $(sort $(wildcard test_*.c))
 
@@ -61,24 +62,27 @@ LIB_C_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(LIB_C_SRCS))
 LIB_MM_OBJS := $(patsubst %.mm,$(OBJ_DIR)/%.o,$(LIB_MM_SRCS))
 LIB_OBJS := $(LIB_C_OBJS) $(LIB_MM_OBJS)
 CLI_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(CLI_SRCS))
+BENCH_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(BENCH_SRCS))
 TEST_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(TEST_SRCS))
 TEST_BINS := $(patsubst %.c,$(BUILD_DIR)/%,$(TEST_SRCS))
 
 LIB := $(BUILD_DIR)/libqw35.a
 CLI := $(BUILD_DIR)/qw35_cli
-DEPS := $(LIB_OBJS:.o=.d) $(CLI_OBJS:.o=.d) $(TEST_OBJS:.o=.d)
+BENCH := $(BUILD_DIR)/qw35_bench
+DEPS := $(LIB_OBJS:.o=.d) $(CLI_OBJS:.o=.d) $(BENCH_OBJS:.o=.d) $(TEST_OBJS:.o=.d)
 
 .SECONDARY:
 
-.PHONY: all build help clean test test-unit test-python
+.PHONY: all build help clean test test-unit test-python bench
 
 all: build
 
-build: $(LIB) $(CLI) $(TEST_BINS)
+build: $(LIB) $(CLI) $(BENCH) $(TEST_BINS)
 
 help:
 	@printf "Targets:\\n"
-	@printf "  make build       Build libqw35.a, qw35_cli, and unit tests\\n"
+	@printf "  make build       Build libqw35.a, qw35_cli, qw35_bench, and unit tests\\n"
+	@printf "  make bench       Build qw35_bench\\n"
 	@printf "  make test-unit   Run compiled unit tests\\n"
 	@printf "  make test-python Run Python smoke tests\\n"
 	@printf "  make test        Run unit and Python tests\\n"
@@ -103,9 +107,15 @@ $(CLI): $(CLI_OBJS) $(LIB)
 	@mkdir -p $(dir $@)
 	$(OBJCXX) $(LDFLAGS) -o $@ $(CLI_OBJS) $(LIB) $(LDLIBS)
 
+$(BENCH): $(BENCH_OBJS) $(LIB)
+	@mkdir -p $(dir $@)
+	$(OBJCXX) $(LDFLAGS) -o $@ $(BENCH_OBJS) $(LIB) $(LDLIBS)
+
 $(BUILD_DIR)/%: $(OBJ_DIR)/%.o $(LIB)
 	@mkdir -p $(dir $@)
 	$(OBJCXX) $(LDFLAGS) -o $@ $< $(LIB) $(LDLIBS)
+
+bench: $(BENCH)
 
 test-unit: $(TEST_BINS)
 	@set -e; \
@@ -114,7 +124,7 @@ test-unit: $(TEST_BINS)
 		"$$test_bin"; \
 	done
 
-test-python: $(CLI)
+test-python: $(CLI) $(BENCH)
 	PYTHONPATH="$(CURDIR)/.tooling/py" python3 -m pytest tests/python -q
 
 test: test-unit test-python
