@@ -62,6 +62,10 @@ typedef struct qw35_profile_s {
     qw35_profile_stat_t metal[QW35_PROFILE_PHASE_COUNT][QW35_PROFILE_METAL_COUNT];
 } qw35_profile_t;
 
+const char *qw35_profile_phase_name(qw35_profile_phase_t phase);
+const char *qw35_profile_runtime_bucket_name(qw35_profile_runtime_bucket_t bucket);
+const char *qw35_profile_backend_bucket_name(qw35_profile_backend_bucket_t bucket);
+const char *qw35_profile_metal_bucket_name(qw35_profile_metal_bucket_t bucket);
 double qw35_profile_now_seconds(void);
 void qw35_profile_reset(qw35_profile_t *profile);
 void qw35_profile_set_enabled(qw35_profile_t *profile, int enabled);

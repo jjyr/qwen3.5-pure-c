@@ -1,6 +1,7 @@
 #include "backend.h"
 #include "session.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +24,11 @@ typedef struct qw35_metric_summary_s {
     double max;
     double stddev;
 } qw35_metric_summary_t;
+
+typedef struct qw35_profile_json_s {
+    const char *path;
+    int enabled;
+} qw35_profile_json_t;
 
 static double qw35_now_seconds(void) {
     struct timespec ts;
@@ -77,6 +83,19 @@ static int qw35_backend_kind_from_name(const char *name, qw35_backend_kind_t *ou
         return 1;
     }
     return 0;
+}
+
+static const char *qw35_backend_kind_name(qw35_backend_kind_t backend_kind) {
+    switch (backend_kind) {
+        case QW35_BACKEND_REF:
+            return "ref";
+        case QW35_BACKEND_ACCELERATE:
+            return "accelerate";
+        case QW35_BACKEND_METAL:
+            return "metal";
+        default:
+            return "unknown";
+    }
 }
 
 static int qw35_parse_non_negative(const char *text, int *out_value) {
@@ -270,6 +289,174 @@ static void qw35_print_summary_line(const char *name, qw35_metric_summary_t summ
         summary.stddev);
 }
 
+static const char *qw35_runtime_name_for_index(size_t index) {
+    return qw35_profile_runtime_bucket_name((qw35_profile_runtime_bucket_t)index);
+}
+
+static const char *qw35_backend_name_for_index(size_t index) {
+    return qw35_profile_backend_bucket_name((qw35_profile_backend_bucket_t)index);
+}
+
+static const char *qw35_metal_name_for_index(size_t index) {
+    return qw35_profile_metal_bucket_name((qw35_profile_metal_bucket_t)index);
+}
+
+static int qw35_write_profile_stat_map(
+    FILE *stream,
+    const qw35_profile_stat_t *stats,
+    size_t count,
+    const char *(*name_for_index)(size_t),
+    const char *indent) {
+    size_t i;
+
+    if (stream == NULL || stats == NULL || name_for_index == NULL || indent == NULL) {
+        return 0;
+    }
+
+    if (fprintf(stream, "{\n") < 0) {
+        return 0;
+    }
+    for (i = 0; i < count; ++i) {
+        const char *name = name_for_index(i);
+        if (name == NULL) {
+            return 0;
+        }
+        if (fprintf(
+                stream,
+                "%s  \"%s\": {\"seconds\": %.9f, \"calls\": %llu}%s\n",
+                indent,
+                name,
+                stats[i].seconds,
+                (unsigned long long)stats[i].calls,
+                i + 1U < count ? "," : "") < 0) {
+            return 0;
+        }
+    }
+    if (fprintf(stream, "%s}", indent) < 0) {
+        return 0;
+    }
+    return 1;
+}
+
+static int qw35_write_profile_phase_json(
+    FILE *stream,
+    const qw35_bench_run_t *run,
+    qw35_profile_phase_t phase) {
+    const qw35_profile_stat_t *runtime_stats;
+    const qw35_profile_stat_t *backend_stats;
+    const qw35_profile_stat_t *metal_stats;
+    const char *phase_name;
+    double wall_seconds;
+    double tok_per_s = 0.0;
+    size_t token_count;
+
+    if (stream == NULL || run == NULL || !run->has_profile) {
+        return 0;
+    }
+
+    phase_name = qw35_profile_phase_name(phase);
+    if (phase_name == NULL) {
+        return 0;
+    }
+
+    if (phase == QW35_PROFILE_PHASE_PREFILL) {
+        wall_seconds = run->prefill_seconds;
+        token_count = run->prompt_tokens;
+    } else if (phase == QW35_PROFILE_PHASE_DECODE) {
+        wall_seconds = run->decode_seconds;
+        token_count = run->decode_steps;
+    } else {
+        return 0;
+    }
+
+    if (wall_seconds > 0.0) {
+        tok_per_s = (double)token_count / wall_seconds;
+    }
+
+    runtime_stats = run->profile.runtime[phase];
+    backend_stats = run->profile.backend[phase];
+    metal_stats = run->profile.metal[phase];
+
+    if (fprintf(stream, "  \"%s\": {\n", phase_name) < 0) {
+        return 0;
+    }
+    if (fprintf(stream, "    \"wall_seconds\": %.9f,\n", wall_seconds) < 0) {
+        return 0;
+    }
+    if (fprintf(stream, "    \"tokens\": %zu,\n", token_count) < 0) {
+        return 0;
+    }
+    if (fprintf(stream, "    \"tok_per_s\": %.9f,\n", tok_per_s) < 0) {
+        return 0;
+    }
+    if (fprintf(stream, "    \"runtime\": ") < 0 ||
+        !qw35_write_profile_stat_map(
+            stream,
+            runtime_stats,
+            QW35_PROFILE_RUNTIME_COUNT,
+            qw35_runtime_name_for_index,
+            "    ")) {
+        return 0;
+    }
+    if (fprintf(stream, ",\n    \"backend\": ") < 0 ||
+        !qw35_write_profile_stat_map(
+            stream,
+            backend_stats,
+            QW35_PROFILE_BACKEND_COUNT,
+            qw35_backend_name_for_index,
+            "    ")) {
+        return 0;
+    }
+    if (fprintf(stream, ",\n    \"metal\": ") < 0 ||
+        !qw35_write_profile_stat_map(
+            stream,
+            metal_stats,
+            QW35_PROFILE_METAL_COUNT,
+            qw35_metal_name_for_index,
+            "    ")) {
+        return 0;
+    }
+    if (fprintf(stream, "\n  }") < 0) {
+        return 0;
+    }
+    return 1;
+}
+
+static int qw35_write_profile_json(
+    const char *path,
+    const qw35_bench_run_t *run,
+    qw35_backend_kind_t backend_kind) {
+    FILE *stream;
+
+    if (path == NULL || run == NULL || !run->has_profile) {
+        return 0;
+    }
+
+    stream = fopen(path, "wb");
+    if (stream == NULL) {
+        return 0;
+    }
+
+    if (fprintf(
+            stream,
+            "{\n  \"selected_backend\": \"%s\",\n  \"prompt_tokens\": %zu,\n  \"decode_steps\": %zu,\n",
+            qw35_backend_kind_name(backend_kind),
+            run->prompt_tokens,
+            run->decode_steps) < 0 ||
+        !qw35_write_profile_phase_json(stream, run, QW35_PROFILE_PHASE_PREFILL) ||
+        fprintf(stream, ",\n") < 0 ||
+        !qw35_write_profile_phase_json(stream, run, QW35_PROFILE_PHASE_DECODE) ||
+        fprintf(stream, "\n}\n") < 0) {
+        fclose(stream);
+        return 0;
+    }
+
+    if (fclose(stream) != 0) {
+        return 0;
+    }
+    return 1;
+}
+
 static void qw35_print_help(void) {
     puts("qw35_bench");
     puts("  --model <path>");
@@ -281,6 +468,7 @@ static void qw35_print_help(void) {
     puts("  --runs <n>");
     puts("  --warmup <n>");
     puts("  --profile");
+    puts("  --profile-json-out <path>");
 }
 
 int main(int argc, char **argv) {
@@ -289,6 +477,7 @@ int main(int argc, char **argv) {
     const char *system_prompt = "You are a helpful assistant.";
     const char *backend_name = "accelerate";
     qw35_backend_kind_t backend_kind = QW35_BACKEND_REF;
+    qw35_profile_json_t profile_json = {0};
     qw35_bench_run_t *runs = NULL;
     double *prefill_tok_s = NULL;
     double *decode_tok_s = NULL;
@@ -352,6 +541,12 @@ int main(int argc, char **argv) {
             continue;
         }
         if (strcmp(argv[i], "--profile") == 0) {
+            profile_mode = 1;
+            continue;
+        }
+        if (strcmp(argv[i], "--profile-json-out") == 0 && i + 1 < argc) {
+            profile_json.enabled = 1;
+            profile_json.path = argv[++i];
             profile_mode = 1;
             continue;
         }
@@ -495,6 +690,21 @@ int main(int argc, char **argv) {
     qw35_print_summary_line("wall_s", qw35_summarize_metric(wall_seconds, (size_t)run_count));
     qw35_print_summary_line("prefill_tok_s", qw35_summarize_metric(prefill_tok_s, (size_t)run_count));
     qw35_print_summary_line("decode_tok_s", qw35_summarize_metric(decode_tok_s, (size_t)run_count));
+
+    if (profile_json.enabled &&
+        !qw35_write_profile_json(profile_json.path, runs + ((size_t)run_count - 1U), backend_kind)) {
+        fprintf(stderr, "failed to write profile json: %s\n", strerror(errno));
+        free(bench_prompt);
+        free(runs);
+        free(prefill_tok_s);
+        free(decode_tok_s);
+        free(prefill_seconds);
+        free(decode_seconds);
+        free(wall_seconds);
+        free(prompt_tokens);
+        free(decode_steps);
+        return 1;
+    }
 
     free(bench_prompt);
     free(runs);

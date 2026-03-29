@@ -33,6 +33,38 @@ static const char *const QW35_PROFILE_METAL_NAMES[QW35_PROFILE_METAL_COUNT] = {
     "copy_out",
 };
 
+const char *qw35_profile_phase_name(qw35_profile_phase_t phase) {
+    switch (phase) {
+        case QW35_PROFILE_PHASE_PREFILL:
+            return "prefill";
+        case QW35_PROFILE_PHASE_DECODE:
+            return "decode";
+        default:
+            return NULL;
+    }
+}
+
+const char *qw35_profile_runtime_bucket_name(qw35_profile_runtime_bucket_t bucket) {
+    if (bucket >= QW35_PROFILE_RUNTIME_COUNT) {
+        return NULL;
+    }
+    return QW35_PROFILE_RUNTIME_NAMES[bucket];
+}
+
+const char *qw35_profile_backend_bucket_name(qw35_profile_backend_bucket_t bucket) {
+    if (bucket >= QW35_PROFILE_BACKEND_COUNT) {
+        return NULL;
+    }
+    return QW35_PROFILE_BACKEND_NAMES[bucket];
+}
+
+const char *qw35_profile_metal_bucket_name(qw35_profile_metal_bucket_t bucket) {
+    if (bucket >= QW35_PROFILE_METAL_COUNT) {
+        return NULL;
+    }
+    return QW35_PROFILE_METAL_NAMES[bucket];
+}
+
 double qw35_profile_now_seconds(void) {
     struct timespec ts;
 
@@ -278,7 +310,10 @@ void qw35_profile_print_phase_summary(
         return;
     }
 
-    phase_name = phase == QW35_PROFILE_PHASE_PREFILL ? "prefill" : "decode";
+    phase_name = qw35_profile_phase_name(phase);
+    if (phase_name == NULL) {
+        return;
+    }
     fprintf(stream, "profile[%s] wall_s=%.6f\n", phase_name, wall_seconds);
     qw35_profile_print_runtime(stream, profile, phase);
     qw35_profile_print_backend(stream, profile, phase);

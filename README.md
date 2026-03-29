@@ -83,7 +83,7 @@ For throughput reporting, add `--stats`. Each turn prints `prompt_tokens`, `gene
 
 For runtime hotspot breakdowns, add `--profile`. The CLI and bench print separate `prefill` and `decode` summaries with high-level runtime buckets, backend op totals, and Metal copy/sync counters when the Metal backend is selected.
 
-For repeatable performance measurements, use `qw35_bench`. It runs warmup iterations, repeats the same prompt multiple times, and reports per-run plus aggregate `prefill`, `decode`, `wall`, and `tok/s` statistics.
+For repeatable performance measurements, use `qw35_bench`. It runs warmup iterations, repeats the same prompt multiple times, and reports per-run plus aggregate `prefill`, `decode`, `wall`, and `tok/s` statistics. Build a release binary with `make MODE=release build` when collecting timings you want to compare across runs.
 
 Example benchmark run:
 
@@ -96,6 +96,8 @@ Example benchmark run:
   --runs 5 \
   --warmup 1
 ```
+
+Add `--profile --profile-json-out /tmp/qw35-profile.json` to emit a machine-readable JSON profile for the last measured run.
 
 The CLI and bench now accept `--backend ref`, `--backend accelerate`, and `--backend metal`.
 

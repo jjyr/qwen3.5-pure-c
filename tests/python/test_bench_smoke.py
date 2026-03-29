@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 
@@ -14,6 +15,25 @@ def test_bench_help():
     assert "--runs" in result.stdout
     assert "--warmup" in result.stdout
     assert "--profile" in result.stdout
+
+
+def test_bench_help_mentions_release_and_profile_json():
+    make_help = subprocess.run(
+        ["make", "help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    bench_help = subprocess.run(
+        ["./build/qw35_bench", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert make_help.returncode == 0
+    assert "MODE=release|debug" in make_help.stdout
+    assert bench_help.returncode == 0
+    assert "--profile-json-out" in bench_help.stdout
 
 
 def test_bench_runs_on_tiny_fixture():
@@ -70,6 +90,39 @@ def test_bench_profile_reports_phase_breakdown():
     assert "profile[prefill]" in result.stdout
     assert "profile[decode]" in result.stdout
     assert "backend.gemv" in result.stdout
+
+
+def test_bench_profile_json_contains_prefill_and_decode(tmp_path):
+    out_path = tmp_path / "profile.json"
+    result = subprocess.run(
+        [
+            "./build/qw35_bench",
+            "--backend",
+            "ref",
+            "--profile",
+            "--profile-json-out",
+            str(out_path),
+            "--model",
+            "tests/fixtures/tiny_model.qw35",
+            "--prompt",
+            "hello",
+            "--max-new-tokens",
+            "1",
+            "--runs",
+            "1",
+            "--warmup",
+            "0",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    data = json.loads(out_path.read_text(encoding="utf-8"))
+    assert "prefill" in data
+    assert "decode" in data
+    assert "runtime" in data["prefill"]
+    assert "backend" in data["decode"]
 
 
 def test_bench_runs_with_metal_backend_on_tiny_fixture():

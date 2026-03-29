@@ -10,12 +10,19 @@ OBJ_STAMP := $(OBJ_DIR)/.dir-stamp
 
 ENABLE_ACCELERATE ?= 1
 ENABLE_METAL ?= 1
+MODE ?= debug
 
 CPPFLAGS := -I.
 CFLAGS := -std=c17 -Wall -Wextra -MMD -MP
 OBJCXXFLAGS := -std=c++17 -Wall -Wextra -MMD -MP
 LDFLAGS :=
 LDLIBS := -lm
+
+ifeq ($(MODE),release)
+CPPFLAGS += -DNDEBUG
+CFLAGS += -O3
+OBJCXXFLAGS += -O3
+endif
 
 COMMON_C_SRCS := \
 	arena.c \
@@ -95,6 +102,7 @@ help:
 	@printf "  make test        Run unit and Python tests\\n"
 	@printf "  make clean       Remove build artifacts\\n"
 	@printf "\\nVariables:\\n"
+	@printf "  MODE=release|debug\\n"
 	@printf "  ENABLE_ACCELERATE=1|0\\n"
 	@printf "  ENABLE_METAL=1|0\\n"
 
