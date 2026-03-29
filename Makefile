@@ -16,6 +16,7 @@ LDFLAGS :=
 LDLIBS := -lm
 
 COMMON_C_SRCS := \
+	arena.c \
 	qw35.c \
 	backend_ref.c \
 	math_ref.c \

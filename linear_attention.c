@@ -13,25 +13,6 @@ qw35_status_t qw35_causal_conv1d_apply_internal(
     float *conv_state,
     float *output);
 
-static float qw35_dot_scalar(const float *a, const float *b, size_t n) {
-    float acc = 0.0f;
-    size_t i;
-
-    for (i = 0; i < n; ++i) {
-        acc += a[i] * b[i];
-    }
-
-    return acc;
-}
-
-static void qw35_matvec_scalar(const float *weight, const float *input, float *out, size_t rows, size_t cols) {
-    size_t row;
-
-    for (row = 0; row < rows; ++row) {
-        out[row] = qw35_dot_scalar(weight + row * cols, input, cols);
-    }
-}
-
 static float qw35_sigmoid_scalar(float x) {
     return 1.0f / (1.0f + expf(-x));
 }
@@ -75,7 +56,9 @@ static void qw35_rmsnorm_gated_inplace(float *x, const float *weight, const floa
     }
 }
 
-qw35_status_t qw35_linear_attention_forward(
+qw35_status_t qw35_linear_attention_forward_ex(
+    const qw35_backend_t *backend,
+    qw35_arena_t *arena,
     const qw35_linear_attention_layer_t *layer,
     qw35_linear_cache_t *cache,
     const float *input,
@@ -85,14 +68,20 @@ qw35_status_t qw35_linear_attention_forward(
     size_t proj_qkvz_rows;
     size_t proj_ba_rows;
     size_t conv_dim;
+    size_t mark;
+    size_t required;
     float *proj_qkvz;
     float *proj_ba;
     float *mixed_qkv_in;
     float *mixed_qkv_out;
+    float *core;
+    float *kv_mem;
+    float *delta;
     size_t token;
     size_t h;
 
-    if (layer == NULL || cache == NULL || input == NULL || output == NULL) {
+    if (backend == NULL || arena == NULL || layer == NULL || cache == NULL || input == NULL || output == NULL ||
+        backend->ops.gemv_f32 == NULL) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
@@ -102,27 +91,39 @@ qw35_status_t qw35_linear_attention_forward(
     proj_ba_rows = layer->num_value_heads * 2U;
     conv_dim = key_dim * 2U + value_dim;
 
-    proj_qkvz = (float *)calloc(layer->seq_len * proj_qkvz_rows, sizeof(float));
-    proj_ba = (float *)calloc(layer->seq_len * proj_ba_rows, sizeof(float));
-    mixed_qkv_in = (float *)calloc(layer->seq_len * conv_dim, sizeof(float));
-    mixed_qkv_out = (float *)calloc(layer->seq_len * conv_dim, sizeof(float));
-    if (proj_qkvz == NULL || proj_ba == NULL || mixed_qkv_in == NULL || mixed_qkv_out == NULL) {
-        free(proj_qkvz);
-        free(proj_ba);
-        free(mixed_qkv_in);
-        free(mixed_qkv_out);
+    mark = qw35_arena_mark(arena);
+    required = mark +
+        layer->seq_len * proj_qkvz_rows * sizeof(float) +
+        layer->seq_len * proj_ba_rows * sizeof(float) +
+        2U * layer->seq_len * conv_dim * sizeof(float) +
+        value_dim * sizeof(float) +
+        2U * layer->value_head_dim * sizeof(float) +
+        7U * 64U;
+    if (qw35_arena_reserve(arena, required, 64U) != QW35_OK) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    proj_qkvz = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * proj_qkvz_rows, sizeof(float), 64U);
+    proj_ba = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * proj_ba_rows, sizeof(float), 64U);
+    mixed_qkv_in = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * conv_dim, sizeof(float), 64U);
+    mixed_qkv_out = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * conv_dim, sizeof(float), 64U);
+    core = (float *)qw35_arena_alloc_zero(arena, value_dim, sizeof(float), 64U);
+    kv_mem = (float *)qw35_arena_alloc_zero(arena, layer->value_head_dim, sizeof(float), 64U);
+    delta = (float *)qw35_arena_alloc_zero(arena, layer->value_head_dim, sizeof(float), 64U);
+    if (proj_qkvz == NULL || proj_ba == NULL || mixed_qkv_in == NULL || mixed_qkv_out == NULL ||
+        core == NULL || kv_mem == NULL || delta == NULL) {
+        qw35_arena_reset(arena, mark);
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
     for (token = 0; token < layer->seq_len; ++token) {
         const float *x = input + token * layer->hidden_size;
-        qw35_matvec_scalar(
+        backend->ops.gemv_f32(
             layer->in_proj_qkvz,
             x,
             proj_qkvz + token * proj_qkvz_rows,
             proj_qkvz_rows,
             layer->hidden_size);
-        qw35_matvec_scalar(
+        backend->ops.gemv_f32(
             layer->in_proj_ba,
             x,
             proj_ba + token * proj_ba_rows,
@@ -140,10 +141,7 @@ qw35_status_t qw35_linear_attention_forward(
             layer->conv_kernel_size,
             cache->conv_state,
             mixed_qkv_out) != QW35_OK) {
-        free(proj_qkvz);
-        free(proj_ba);
-        free(mixed_qkv_in);
-        free(mixed_qkv_out);
+        qw35_arena_reset(arena, mark);
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
@@ -152,26 +150,9 @@ qw35_status_t qw35_linear_attention_forward(
         const float *z = proj_qkvz + token * proj_qkvz_rows + conv_dim;
         const float *ba = proj_ba + token * proj_ba_rows;
         float *out_token = output + token * layer->hidden_size;
-        float *core = (float *)calloc(value_dim, sizeof(float));
-        float *kv_mem = (float *)calloc(layer->value_head_dim, sizeof(float));
-        float *delta = (float *)calloc(layer->value_head_dim, sizeof(float));
-        if (core == NULL) {
-            free(proj_qkvz);
-            free(proj_ba);
-            free(mixed_qkv_in);
-            free(mixed_qkv_out);
-            return QW35_ERR_INVALID_ARGUMENT;
-        }
-        if (kv_mem == NULL || delta == NULL) {
-            free(core);
-            free(kv_mem);
-            free(delta);
-            free(proj_qkvz);
-            free(proj_ba);
-            free(mixed_qkv_in);
-            free(mixed_qkv_out);
-            return QW35_ERR_INVALID_ARGUMENT;
-        }
+        memset(core, 0, value_dim * sizeof(float));
+        memset(kv_mem, 0, layer->value_head_dim * sizeof(float));
+        memset(delta, 0, layer->value_head_dim * sizeof(float));
 
         for (h = 0; h < layer->num_value_heads; ++h) {
             float *state = cache->recurrent_state + h * layer->key_head_dim * layer->value_head_dim;
@@ -227,15 +208,24 @@ qw35_status_t qw35_linear_attention_forward(
                 layer->value_head_dim);
         }
 
-        qw35_matvec_scalar(layer->out_proj, core, out_token, layer->hidden_size, value_dim);
-        free(delta);
-        free(kv_mem);
-        free(core);
+        backend->ops.gemv_f32(layer->out_proj, core, out_token, layer->hidden_size, value_dim);
     }
 
-    free(proj_qkvz);
-    free(proj_ba);
-    free(mixed_qkv_in);
-    free(mixed_qkv_out);
+    qw35_arena_reset(arena, mark);
     return QW35_OK;
+}
+
+qw35_status_t qw35_linear_attention_forward(
+    const qw35_linear_attention_layer_t *layer,
+    qw35_linear_cache_t *cache,
+    const float *input,
+    float *output) {
+    qw35_backend_t backend = {0};
+    qw35_arena_t arena = {0};
+    qw35_status_t status;
+
+    qw35_backend_init_ref(&backend);
+    status = qw35_linear_attention_forward_ex(&backend, &arena, layer, cache, input, output);
+    qw35_arena_free(&arena);
+    return status;
 }

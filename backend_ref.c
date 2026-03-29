@@ -20,6 +20,20 @@ static void qw35_ref_gemm_f32(
     }
 }
 
+static void qw35_ref_gemv_f32(
+    const float *a, const float *x, float *y, size_t m, size_t k) {
+    size_t row;
+    size_t col;
+
+    for (row = 0; row < m; ++row) {
+        float acc = 0.0f;
+        for (col = 0; col < k; ++col) {
+            acc += a[row * k + col] * x[col];
+        }
+        y[row] = acc;
+    }
+}
+
 static void qw35_ref_gemm_f16_f32accum(
     const void *a, const void *b, float *c, size_t m, size_t n, size_t k) {
     (void)a;
@@ -114,6 +128,7 @@ void qw35_backend_init_ref(qw35_backend_t *backend) {
     }
 
     backend->kind = QW35_BACKEND_REF;
+    backend->ops.gemv_f32 = qw35_ref_gemv_f32;
     backend->ops.gemm_f32 = qw35_ref_gemm_f32;
     backend->ops.gemm_f16_f32accum = qw35_ref_gemm_f16_f32accum;
     backend->ops.rmsnorm_f32 = qw35_ref_rmsnorm;

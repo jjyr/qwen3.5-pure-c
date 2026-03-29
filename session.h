@@ -1,6 +1,7 @@
 #ifndef QW35_SESSION_H
 #define QW35_SESSION_H
 
+#include "arena.h"
 #include "model.h"
 #include "tokenizer.h"
 
@@ -15,6 +16,7 @@ typedef struct qw35_session_s {
     qw35_linear_cache_t *linear_caches;
     float *last_logits;
     size_t last_logits_count;
+    qw35_arena_t arena;
     size_t position;
     int *history_ids;
     size_t history_len;
@@ -25,6 +27,10 @@ typedef struct qw35_session_s {
 } qw35_session_t;
 
 qw35_status_t qw35_session_open(const char *model_path, qw35_session_t *out);
+qw35_status_t qw35_session_open_with_backend_kind(
+    const char *model_path,
+    qw35_backend_kind_t backend_kind,
+    qw35_session_t *out);
 qw35_status_t qw35_session_prefill_ids(qw35_session_t *session, const int *ids, size_t count);
 qw35_status_t qw35_session_prefill_text(qw35_session_t *session, const char *text);
 int qw35_session_decode_next(qw35_session_t *session);

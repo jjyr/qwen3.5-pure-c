@@ -27,12 +27,37 @@ static qw35_status_t qw35_session_reserve(qw35_session_t *session, size_t extra)
 }
 
 qw35_status_t qw35_session_open(const char *model_path, qw35_session_t *out) {
+    return qw35_session_open_with_backend_kind(model_path, QW35_BACKEND_REF, out);
+}
+
+qw35_status_t qw35_session_open_with_backend_kind(
+    const char *model_path,
+    qw35_backend_kind_t backend_kind,
+    qw35_session_t *out) {
     if (model_path == NULL || out == NULL) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
     memset(out, 0, sizeof(*out));
-    return qw35_model_load(model_path, &out->model, &out->tokenizer);
+    if (qw35_model_load(model_path, &out->model, &out->tokenizer) != QW35_OK) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    switch (backend_kind) {
+        case QW35_BACKEND_REF:
+            qw35_backend_init_ref(&out->model.backend);
+            return QW35_OK;
+        case QW35_BACKEND_ACCELERATE:
+            if (!qw35_backend_accelerate_available()) {
+                qw35_session_close(out);
+                return QW35_ERR_INVALID_ARGUMENT;
+            }
+            qw35_backend_init_accelerate(&out->model.backend);
+            return QW35_OK;
+        default:
+            qw35_session_close(out);
+            return QW35_ERR_INVALID_ARGUMENT;
+    }
 }
 
 qw35_status_t qw35_session_prefill_ids(qw35_session_t *session, const int *ids, size_t count) {
@@ -124,6 +149,7 @@ void qw35_session_close(qw35_session_t *session) {
     }
     qw35_model_free(&session->model);
     qw35_tokenizer_free(&session->tokenizer);
+    qw35_arena_free(&session->arena);
     free(session->full_caches);
     free(session->linear_caches);
     free(session->last_logits);

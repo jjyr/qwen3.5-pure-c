@@ -1,6 +1,8 @@
 #ifndef QW35_MODEL_H
 #define QW35_MODEL_H
 
+#include "arena.h"
+#include "backend.h"
 #include "cache.h"
 #include "model_config.h"
 #include "pack.h"
@@ -69,6 +71,7 @@ typedef struct qw35_decoder_layer_s {
 
 typedef struct qw35_model_s {
     qw35_pack_file_t pack;
+    qw35_backend_t backend;
     qw35_model_config_t config;
     size_t vocab_size;
     size_t hidden_size;
@@ -85,12 +88,32 @@ qw35_status_t qw35_apply_rope_f32(
     size_t num_heads, size_t head_dim, size_t rotary_dim);
 qw35_status_t qw35_mlp_forward(
     const qw35_mlp_layer_t *layer, const float *input, float *output);
+qw35_status_t qw35_mlp_forward_ex(
+    const qw35_backend_t *backend,
+    qw35_arena_t *arena,
+    const qw35_mlp_layer_t *layer,
+    const float *input,
+    float *output);
 qw35_status_t qw35_full_attention_forward(
     const qw35_full_attention_layer_t *layer,
     qw35_kv_cache_t *cache,
     const float *input,
     float *output);
+qw35_status_t qw35_full_attention_forward_ex(
+    const qw35_backend_t *backend,
+    qw35_arena_t *arena,
+    const qw35_full_attention_layer_t *layer,
+    qw35_kv_cache_t *cache,
+    const float *input,
+    float *output);
 qw35_status_t qw35_linear_attention_forward(
+    const qw35_linear_attention_layer_t *layer,
+    qw35_linear_cache_t *cache,
+    const float *input,
+    float *output);
+qw35_status_t qw35_linear_attention_forward_ex(
+    const qw35_backend_t *backend,
+    qw35_arena_t *arena,
     const qw35_linear_attention_layer_t *layer,
     qw35_linear_cache_t *cache,
     const float *input,

@@ -156,6 +156,21 @@ static void qw35_print_stats(const qw35_turn_stats_t *stats) {
         decode_tok_s);
 }
 
+static int qw35_backend_kind_from_name(const char *name, qw35_backend_kind_t *out_kind) {
+    if (name == NULL || out_kind == NULL) {
+        return 0;
+    }
+    if (strcmp(name, "ref") == 0) {
+        *out_kind = QW35_BACKEND_REF;
+        return 1;
+    }
+    if (strcmp(name, "accelerate") == 0) {
+        *out_kind = QW35_BACKEND_ACCELERATE;
+        return 1;
+    }
+    return 0;
+}
+
 static int qw35_load_prompt_ids(
     const char *path,
     int **out_ids,
@@ -408,12 +423,13 @@ static int qw35_run_single(
     const char *prompt,
     const char *system_prompt,
     const char *prompt_ids_path,
+    qw35_backend_kind_t backend_kind,
     int chat_mode,
     int max_new_tokens,
     int stats_mode) {
     qw35_session_t session = {0};
 
-    if (qw35_session_open(model_path, &session) != QW35_OK) {
+    if (qw35_session_open_with_backend_kind(model_path, backend_kind, &session) != QW35_OK) {
         fprintf(stderr, "failed to open model\n");
         return 1;
     }
@@ -483,6 +499,7 @@ static int qw35_run_interactive(
     const char *model_path,
     const char *initial_prompt,
     const char *system_prompt,
+    qw35_backend_kind_t backend_kind,
     int chat_mode,
     int max_new_tokens,
     int stats_mode) {
@@ -490,7 +507,7 @@ static int qw35_run_interactive(
     int first_chat_turn = 1;
     qw35_session_t chat_session = {0};
 
-    if (chat_mode && qw35_session_open(model_path, &chat_session) != QW35_OK) {
+    if (chat_mode && qw35_session_open_with_backend_kind(model_path, backend_kind, &chat_session) != QW35_OK) {
         fprintf(stderr, "failed to open model\n");
         return 1;
     }
@@ -523,7 +540,7 @@ static int qw35_run_interactive(
             qw35_session_t session = {0};
             int ok;
 
-            if (qw35_session_open(model_path, &session) != QW35_OK) {
+            if (qw35_session_open_with_backend_kind(model_path, backend_kind, &session) != QW35_OK) {
                 fprintf(stderr, "failed to open model\n");
                 return 1;
             }
@@ -585,7 +602,7 @@ static int qw35_run_interactive(
             qw35_session_t session = {0};
             int ok;
 
-            if (qw35_session_open(model_path, &session) != QW35_OK) {
+            if (qw35_session_open_with_backend_kind(model_path, backend_kind, &session) != QW35_OK) {
                 free(line);
                 fprintf(stderr, "failed to open model\n");
                 return 1;
@@ -627,7 +644,8 @@ int main(int argc, char **argv) {
     const char *prompt = "";
     const char *system_prompt = "You are a helpful assistant.";
     const char *prompt_ids_path = NULL;
-    const char *backend_name = "ref";
+    const char *backend_name = "accelerate";
+    qw35_backend_kind_t backend_kind = QW35_BACKEND_REF;
     int chat_mode = 0;
     int interactive_mode = 0;
     int stats_mode = 0;
@@ -690,6 +708,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "missing --model\n");
         return 1;
     }
+    if (!qw35_backend_kind_from_name(backend_name, &backend_kind)) {
+        fprintf(stderr, "unsupported --backend\n");
+        return 1;
+    }
     if (max_new_tokens < 0) {
         fprintf(stderr, "invalid --max-new-tokens\n");
         return 1;
@@ -698,7 +720,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "--interactive does not support --prompt-ids-file\n");
         return 1;
     }
-    if (strcmp(backend_name, "accelerate") == 0 && !qw35_backend_accelerate_available()) {
+    if (backend_kind == QW35_BACKEND_ACCELERATE && !qw35_backend_accelerate_available()) {
         fprintf(stderr, "accelerate backend unavailable\n");
         return 1;
     }
@@ -708,6 +730,7 @@ int main(int argc, char **argv) {
             model_path,
             prompt,
             system_prompt,
+            backend_kind,
             chat_mode,
             max_new_tokens,
             stats_mode);
@@ -718,6 +741,7 @@ int main(int argc, char **argv) {
         prompt,
         system_prompt,
         prompt_ids_path,
+        backend_kind,
         chat_mode,
         max_new_tokens,
         stats_mode);
