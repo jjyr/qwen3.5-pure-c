@@ -58,42 +58,18 @@ qw35_status_t qw35_session_prefill_ids(qw35_session_t *session, const int *ids, 
 qw35_status_t qw35_session_prefill_text(qw35_session_t *session, const char *text) {
     int *ids = NULL;
     size_t count = 0U;
-    size_t capacity = 8U;
-    const char *cursor;
+    size_t capacity;
 
     if (session == NULL || text == NULL) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
-    ids = (int *)calloc(capacity, sizeof(int));
-    if (ids == NULL) {
+    capacity = strlen(text) + 8U;
+    if (capacity == 8U) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
-    cursor = text;
-    while (*cursor != '\0') {
-        while (*cursor != '\0' && (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\r')) {
-            ++cursor;
-        }
-        if (*cursor == '\0') {
-            break;
-        }
-        while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t' && *cursor != '\n' && *cursor != '\r') {
-            ++cursor;
-        }
-        if (count == capacity) {
-            int *new_ids;
-            capacity *= 2U;
-            new_ids = (int *)realloc(ids, capacity * sizeof(int));
-            if (new_ids == NULL) {
-                free(ids);
-                return QW35_ERR_INVALID_ARGUMENT;
-            }
-            ids = new_ids;
-        }
-        ++count;
-    }
-    if (count == 0U) {
-        free(ids);
+    ids = (int *)calloc(capacity, sizeof(int));
+    if (ids == NULL) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
     if (qw35_tokenizer_encode(&session->tokenizer, text, ids, capacity, &count) != QW35_OK) {

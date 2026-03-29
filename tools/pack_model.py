@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import base64
 import json
 import mmap
 from math import prod
@@ -185,9 +186,18 @@ def load_model_config(hf_dir: Path) -> dict:
 
 def load_tokenizer_assets(hf_dir: Path) -> tuple[list[str], list[str], dict]:
     vocab = json.loads((hf_dir / "vocab.json").read_text())
-    inverse_vocab = [""] * (max(vocab.values()) + 1)
+    tokenizer_cfg = {}
+    tokenizer_cfg_path = hf_dir / "tokenizer_config.json"
+    if tokenizer_cfg_path.exists():
+        tokenizer_cfg = json.loads(tokenizer_cfg_path.read_text())
+
+    added_tokens = tokenizer_cfg.get("added_tokens_decoder", {})
+    max_added_id = max((int(token_id) for token_id in added_tokens.keys()), default=-1)
+    inverse_vocab = [""] * (max(max(vocab.values()), max_added_id) + 1)
     for token, idx in vocab.items():
         inverse_vocab[idx] = token
+    for token_id, entry in added_tokens.items():
+        inverse_vocab[int(token_id)] = str(entry["content"])
 
     merges_path = hf_dir / "merges.txt"
     merges = []
@@ -198,24 +208,56 @@ def load_tokenizer_assets(hf_dir: Path) -> tuple[list[str], list[str], dict]:
             if line.strip() and not line.startswith("#")
         ]
 
-    tokenizer_cfg = {}
-    tokenizer_cfg_path = hf_dir / "tokenizer_config.json"
-    if tokenizer_cfg_path.exists():
-        tokenizer_cfg = json.loads(tokenizer_cfg_path.read_text())
-
     return inverse_vocab, merges, tokenizer_cfg
 
 
-def build_tokenizer_blob(tokens: list[str], merges: list[str]) -> bytes:
-    lines = ["QW35TOK1", f"vocab_size {len(tokens)}", f"merge_count {len(merges)}"]
-    lines.extend(f"{idx}\t{token}" for idx, token in enumerate(tokens))
+def build_tokenizer_blob(tokens: list[str], merges: list[str], tokenizer_cfg: dict) -> bytes:
+    vocab_lookup = {
+        token: idx
+        for idx, token in enumerate(tokens)
+        if token
+    }
+    special_entries = sorted(
+        (
+            (
+                int(token_id),
+                str(entry["content"]),
+                1 if bool(entry.get("special", False)) else 0,
+            )
+            for token_id, entry in tokenizer_cfg.get("added_tokens_decoder", {}).items()
+        ),
+        key=lambda item: item[0],
+    )
+
+    merge_rows: list[tuple[int, int, int, int]] = []
+    for rank, merge in enumerate(merges):
+        left, right = merge.split()
+        merged = left + right
+        if left not in vocab_lookup or right not in vocab_lookup or merged not in vocab_lookup:
+            raise KeyError(f"failed to resolve tokenizer merge: {merge}")
+        merge_rows.append((rank, vocab_lookup[left], vocab_lookup[right], vocab_lookup[merged]))
+
+    lines = [
+        "QW35TOK2",
+        f"vocab_size {len(tokens)}",
+        f"merge_count {len(merge_rows)}",
+        f"special_count {len(special_entries)}",
+    ]
+    for idx, token in enumerate(tokens):
+        encoded = base64.b64encode(token.encode("utf-8")).decode("ascii")
+        lines.append(f"token {idx} {encoded}")
+    for token_id, content, skip_decode in special_entries:
+        encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
+        lines.append(f"special {token_id} {skip_decode} {encoded}")
+    for rank, left_id, right_id, merged_id in merge_rows:
+        lines.append(f"merge {rank} {left_id} {right_id} {merged_id}")
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
 def export_tokenizer(hf_dir: Path, out_dir: Path, chat_meta_out: Optional[Path] = None) -> None:
     tokens, merges, tokenizer_cfg = load_tokenizer_assets(hf_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "tokenizer.qw35tok").write_bytes(build_tokenizer_blob(tokens, merges))
+    (out_dir / "tokenizer.qw35tok").write_bytes(build_tokenizer_blob(tokens, merges, tokenizer_cfg))
 
     meta = {
         "special_tokens_map": tokenizer_cfg.get("added_tokens_decoder", {}),
@@ -761,7 +803,7 @@ def main() -> int:
             vocab,
             tokenizer_cfg,
             tensor_specs,
-            build_tokenizer_blob(tokens, merges),
+            build_tokenizer_blob(tokens, merges, tokenizer_cfg),
             build_chat_template_blob(tokenizer_cfg),
         )
 

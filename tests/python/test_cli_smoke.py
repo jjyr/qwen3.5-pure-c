@@ -10,6 +10,8 @@ def test_cli_help():
     )
     assert result.returncode == 0
     assert "--model" in result.stdout
+    assert "--interactive" in result.stdout
+    assert "--stats" in result.stdout
 
 
 def test_cli_accepts_prompt_ids_file(tmp_path):
@@ -31,3 +33,27 @@ def test_cli_accepts_prompt_ids_file(tmp_path):
     )
     assert result.returncode == 0
     assert result.stdout.strip() == "2"
+
+
+def test_cli_interactive_plain_mode_reports_stats():
+    result = subprocess.run(
+        [
+            "./build/qw35_cli",
+            "--interactive",
+            "--stats",
+            "--model",
+            "tests/fixtures/tiny_model.qw35",
+            "--max-new-tokens",
+            "1",
+        ],
+        input="hello\n/exit\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "2"
+    assert "prompt_tokens=" in result.stderr
+    assert "generated_tokens=" in result.stderr
+    assert "prefill_tok_s=" in result.stderr
+    assert "decode_tok_s=" in result.stderr

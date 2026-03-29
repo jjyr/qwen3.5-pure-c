@@ -54,7 +54,7 @@ This produces:
 
 ## Run A Model
 
-The low-level CLI prints generated token IDs. It is useful for smoke tests and runtime debugging.
+The low-level CLI prints generated token IDs by default. It is useful for smoke tests and runtime debugging.
 
 ```bash
 ./build/qw35_cli --model build/hf_tiny.qw35 --prompt hello --max-new-tokens 1
@@ -65,12 +65,54 @@ For the bundled tiny fixture, the generated token ID should be `2`.
 Useful CLI flags:
 
 - `--model <path>`
+- `--chat`
+- `--interactive`
+- `--stats`
 - `--prompt <text>`
+- `--system <text>`
 - `--max-new-tokens <n>`
 - `--backend <name>`
 - `--stream`
 
-For a normal question-and-answer flow with a real Hugging Face tokenizer and the Qwen3.5 chat template, use `tools/chat.py`.
+For a pure C chat flow, pass `--chat`. The runtime wraps the prompt with the Qwen3.5 chat template in C, tokenizes it in C, and decodes generated text in C.
+
+For an interactive REPL, add `--interactive`. In chat mode the same session stays alive across turns, so you can ask follow-up questions without restarting the process. Type `/exit` or `/quit` to stop.
+
+For throughput reporting, add `--stats`. Each turn prints `prompt_tokens`, `generated_tokens`, `prefill_tok_s`, and `decode_tok_s` to `stderr`.
+
+Example with the local 2B model directory:
+
+```bash
+python3 tools/pack_model.py \
+  --hf-dir ~/Models/Qwen3.5-2B \
+  --out build/model-cache/Qwen3.5-2B-text.qw35 \
+  --text-only
+
+./build/qw35_cli \
+  --chat \
+  --model build/model-cache/Qwen3.5-2B-text.qw35 \
+  --prompt "What is 2 plus 2?" \
+  --max-new-tokens 32
+```
+
+Expected output:
+
+```text
+2 plus 2 equals **4**.
+```
+
+Interactive example:
+
+```bash
+./build/qw35_cli \
+  --chat \
+  --interactive \
+  --stats \
+  --model build/model-cache/Qwen3.5-2B-text.qw35 \
+  --max-new-tokens 64
+```
+
+If you want a Python wrapper around the same packed model, `tools/chat.py` still works.
 
 Example with the local 2B model directory:
 
