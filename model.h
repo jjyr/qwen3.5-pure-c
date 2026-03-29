@@ -95,7 +95,7 @@ qw35_status_t qw35_linear_attention_forward(
     qw35_linear_cache_t *cache,
     const float *input,
     float *output);
-qw35_status_t qw35_model_load_tiny(
+qw35_status_t qw35_model_load(
     const char *path,
     qw35_model_t *model,
     qw35_tokenizer_t *tokenizer);

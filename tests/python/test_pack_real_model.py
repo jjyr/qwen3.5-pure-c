@@ -3,6 +3,42 @@ from pathlib import Path
 import struct
 
 
+def test_legacy_qw35tiny1_format_rejected(tmp_path):
+    legacy = tmp_path / "legacy_tiny.qw35"
+    legacy.write_text(
+        "\n".join(
+            [
+                "QW35TINY1",
+                "vocab_size 4",
+                "hidden_size 2",
+                "embedding 8 0 0 1 0 0 1 1 1",
+                "lm_head 8 0 0 0 0 2 0 0 1",
+                "token 0\t<unk>",
+                "token 1\thello",
+                "token 2\tworld",
+                "token 3\t!",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [
+            "./build/qw35_cli",
+            "--model",
+            str(legacy),
+            "--prompt",
+            "hello",
+            "--max-new-tokens",
+            "1",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+
+
 def test_pack_real_model_smoke(tmp_path):
     out = tmp_path / "qwen35.qw35"
     result = subprocess.run(

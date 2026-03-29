@@ -1,6 +1,6 @@
 # qw35
 
-Pure C runtime experiments for Qwen3.5-style text inference on Apple Silicon.
+Pure C (plus a little bit objective-C for metal) runtime experiments for Qwen3.5-style text inference on Apple Silicon.
 
 ## Current Status
 
@@ -8,7 +8,7 @@ Pure C runtime experiments for Qwen3.5-style text inference on Apple Silicon.
 - Pure C public runtime and handwritten `Makefile`
 - Sectioned `QW35PACK` binary loader with metadata, tensor table, tensor data, tokenizer, and chat-template sections
 - Packed runtime execution path that can prefill prompts, maintain decode state, and step through packed decoder layers
-- Legacy `QW35TINY1` fixture support retained for older synthetic tests
+- Bundled tiny `QW35PACK` fixture for smoke tests
 - `QW35TOK1` tokenizer format and embedded tokenizer-section loader
 - Reference, `Accelerate`, and thin `Metal` backend entry points
 - Per-layer kernels for gated full-attention and gated linear-attention, plus packed full-layer decode coverage
@@ -105,7 +105,6 @@ Support status in plain terms:
   - tensor data section: packed float tensors
   - tokenizer section: embedded `QW35TOK1` blob
   - chat template section: flattened JSON payload
-- `QW35TINY1` remains a legacy synthetic text format for older unit tests.
 - `QW35TOK1` is the tokenizer asset format used both on disk and inside `QW35PACK`.
 
 ### Execution Pipeline

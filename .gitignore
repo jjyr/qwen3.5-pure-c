@@ -1,3 +1,5 @@
 build/
 .worktrees/
 .tooling/
+/docs/plans
+/docs/brainstorms

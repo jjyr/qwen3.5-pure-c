@@ -32,7 +32,7 @@ qw35_status_t qw35_session_open(const char *model_path, qw35_session_t *out) {
     }
 
     memset(out, 0, sizeof(*out));
-    return qw35_model_load_tiny(model_path, &out->model, &out->tokenizer);
+    return qw35_model_load(model_path, &out->model, &out->tokenizer);
 }
 
 qw35_status_t qw35_session_prefill_ids(qw35_session_t *session, const int *ids, size_t count) {
