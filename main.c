@@ -192,6 +192,47 @@ static int qw35_backend_kind_from_name(const char *name, qw35_backend_kind_t *ou
     return 0;
 }
 
+static const char *qw35_backend_kind_name(qw35_backend_kind_t backend_kind) {
+    switch (backend_kind) {
+        case QW35_BACKEND_REF:
+            return "ref";
+        case QW35_BACKEND_ACCELERATE:
+            return "accelerate";
+        case QW35_BACKEND_METAL:
+            return "metal";
+        default:
+            return "unknown";
+    }
+}
+
+static int qw35_backend_kind_supported(qw35_backend_kind_t backend_kind) {
+    switch (backend_kind) {
+        case QW35_BACKEND_REF:
+            return 1;
+        case QW35_BACKEND_ACCELERATE:
+            return qw35_backend_accelerate_available() ? 1 : 0;
+        case QW35_BACKEND_METAL:
+            return qw35_backend_metal_available() ? 1 : 0;
+        default:
+            return 0;
+    }
+}
+
+static int qw35_validate_backend_plan(const qw35_session_backend_plan_t *backend_plan) {
+    if (backend_plan == NULL) {
+        return 0;
+    }
+    if (!qw35_backend_kind_supported(backend_plan->prefill_kind)) {
+        fprintf(stderr, "%s backend unavailable\n", qw35_backend_kind_name(backend_plan->prefill_kind));
+        return 0;
+    }
+    if (!qw35_backend_kind_supported(backend_plan->decode_kind)) {
+        fprintf(stderr, "%s backend unavailable\n", qw35_backend_kind_name(backend_plan->decode_kind));
+        return 0;
+    }
+    return 1;
+}
+
 static int qw35_load_prompt_ids(
     const char *path,
     int **out_ids,
@@ -455,14 +496,14 @@ static int qw35_run_single(
     const char *prompt,
     const char *system_prompt,
     const char *prompt_ids_path,
-    qw35_backend_kind_t backend_kind,
+    const qw35_session_backend_plan_t *backend_plan,
     int chat_mode,
     int max_new_tokens,
     int stats_mode,
     int profile_mode) {
     qw35_session_t session = {0};
 
-    if (qw35_session_open_with_backend_kind(model_path, backend_kind, &session) != QW35_OK) {
+    if (qw35_session_open_with_backend_plan(model_path, backend_plan, &session) != QW35_OK) {
         fprintf(stderr, "failed to open model\n");
         return 1;
     }
@@ -541,7 +582,7 @@ static int qw35_run_interactive(
     const char *model_path,
     const char *initial_prompt,
     const char *system_prompt,
-    qw35_backend_kind_t backend_kind,
+    const qw35_session_backend_plan_t *backend_plan,
     int chat_mode,
     int max_new_tokens,
     int stats_mode,
@@ -550,7 +591,7 @@ static int qw35_run_interactive(
     int first_chat_turn = 1;
     qw35_session_t chat_session = {0};
 
-    if (chat_mode && qw35_session_open_with_backend_kind(model_path, backend_kind, &chat_session) != QW35_OK) {
+    if (chat_mode && qw35_session_open_with_backend_plan(model_path, backend_plan, &chat_session) != QW35_OK) {
         fprintf(stderr, "failed to open model\n");
         return 1;
     }
@@ -587,7 +628,7 @@ static int qw35_run_interactive(
             qw35_session_t session = {0};
             int ok;
 
-            if (qw35_session_open_with_backend_kind(model_path, backend_kind, &session) != QW35_OK) {
+            if (qw35_session_open_with_backend_plan(model_path, backend_plan, &session) != QW35_OK) {
                 fprintf(stderr, "failed to open model\n");
                 return 1;
             }
@@ -653,7 +694,7 @@ static int qw35_run_interactive(
             qw35_session_t session = {0};
             int ok;
 
-            if (qw35_session_open_with_backend_kind(model_path, backend_kind, &session) != QW35_OK) {
+            if (qw35_session_open_with_backend_plan(model_path, backend_plan, &session) != QW35_OK) {
                 free(line);
                 fprintf(stderr, "failed to open model\n");
                 return 1;
@@ -686,6 +727,8 @@ static void qw35_print_help(void) {
     puts("  --prompt <text>");
     puts("  --prompt-ids-file <path>");
     puts("  --backend <name>");
+    puts("  --prefill-backend <name>");
+    puts("  --decode-backend <name>");
     puts("  --system <text>");
     puts("  --max-new-tokens <n>");
     puts("  --temperature <f>");
@@ -699,8 +742,12 @@ int main(int argc, char **argv) {
     const char *prompt = "";
     const char *system_prompt = "You are a helpful assistant.";
     const char *prompt_ids_path = NULL;
-    const char *backend_name = "accelerate";
-    qw35_backend_kind_t backend_kind = QW35_BACKEND_REF;
+    qw35_session_backend_plan_t backend_plan = {0};
+    qw35_backend_kind_t backend_kind = QW35_BACKEND_ACCELERATE;
+    qw35_backend_kind_t prefill_backend_kind = QW35_BACKEND_ACCELERATE;
+    qw35_backend_kind_t decode_backend_kind = QW35_BACKEND_ACCELERATE;
+    int has_prefill_backend = 0;
+    int has_decode_backend = 0;
     int chat_mode = 0;
     int interactive_mode = 0;
     int stats_mode = 0;
@@ -746,7 +793,26 @@ int main(int argc, char **argv) {
             continue;
         }
         if (strcmp(argv[i], "--backend") == 0 && i + 1 < argc) {
-            backend_name = argv[++i];
+            if (!qw35_backend_kind_from_name(argv[++i], &backend_kind)) {
+                fprintf(stderr, "unsupported --backend\n");
+                return 1;
+            }
+            continue;
+        }
+        if (strcmp(argv[i], "--prefill-backend") == 0 && i + 1 < argc) {
+            if (!qw35_backend_kind_from_name(argv[++i], &prefill_backend_kind)) {
+                fprintf(stderr, "unsupported --prefill-backend\n");
+                return 1;
+            }
+            has_prefill_backend = 1;
+            continue;
+        }
+        if (strcmp(argv[i], "--decode-backend") == 0 && i + 1 < argc) {
+            if (!qw35_backend_kind_from_name(argv[++i], &decode_backend_kind)) {
+                fprintf(stderr, "unsupported --decode-backend\n");
+                return 1;
+            }
+            has_decode_backend = 1;
             continue;
         }
         if (strcmp(argv[i], "--max-new-tokens") == 0 && i + 1 < argc) {
@@ -768,10 +834,6 @@ int main(int argc, char **argv) {
         fprintf(stderr, "missing --model\n");
         return 1;
     }
-    if (!qw35_backend_kind_from_name(backend_name, &backend_kind)) {
-        fprintf(stderr, "unsupported --backend\n");
-        return 1;
-    }
     if (max_new_tokens < 0) {
         fprintf(stderr, "invalid --max-new-tokens\n");
         return 1;
@@ -780,12 +842,9 @@ int main(int argc, char **argv) {
         fprintf(stderr, "--interactive does not support --prompt-ids-file\n");
         return 1;
     }
-    if (backend_kind == QW35_BACKEND_ACCELERATE && !qw35_backend_accelerate_available()) {
-        fprintf(stderr, "accelerate backend unavailable\n");
-        return 1;
-    }
-    if (backend_kind == QW35_BACKEND_METAL && !qw35_backend_metal_available()) {
-        fprintf(stderr, "metal backend unavailable\n");
+    backend_plan.prefill_kind = has_prefill_backend ? prefill_backend_kind : backend_kind;
+    backend_plan.decode_kind = has_decode_backend ? decode_backend_kind : backend_kind;
+    if (!qw35_validate_backend_plan(&backend_plan)) {
         return 1;
     }
 
@@ -794,7 +853,7 @@ int main(int argc, char **argv) {
             model_path,
             prompt,
             system_prompt,
-            backend_kind,
+            &backend_plan,
             chat_mode,
             max_new_tokens,
             stats_mode,
@@ -806,7 +865,7 @@ int main(int argc, char **argv) {
         prompt,
         system_prompt,
         prompt_ids_path,
-        backend_kind,
+        &backend_plan,
         chat_mode,
         max_new_tokens,
         stats_mode,

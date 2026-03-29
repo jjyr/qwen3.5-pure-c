@@ -36,6 +36,18 @@ def test_bench_help_mentions_release_and_profile_json():
     assert "--profile-json-out" in bench_help.stdout
 
 
+def test_bench_help_mentions_prefill_and_decode_backend_flags():
+    result = subprocess.run(
+        ["./build/qw35_bench", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert "--prefill-backend" in result.stdout
+    assert "--decode-backend" in result.stdout
+
+
 def test_bench_runs_on_tiny_fixture():
     result = subprocess.run(
         [
@@ -62,6 +74,33 @@ def test_bench_runs_on_tiny_fixture():
     assert "summary:" in result.stdout
     assert "prefill_tok_s_avg=" in result.stdout
     assert "decode_tok_s_avg=" in result.stdout
+
+
+def test_bench_phase_backend_overrides_apply_after_backend_shortcut():
+    result = subprocess.run(
+        [
+            "./build/qw35_bench",
+            "--prefill-backend",
+            "ref",
+            "--backend",
+            "accelerate",
+            "--model",
+            "tests/fixtures/tiny_model.qw35",
+            "--prompt",
+            "hello",
+            "--max-new-tokens",
+            "0",
+            "--runs",
+            "1",
+            "--warmup",
+            "0",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "bench: backend=mixed prefill_backend=ref decode_backend=accelerate" in result.stdout
 
 
 def test_bench_profile_reports_phase_breakdown():
@@ -97,6 +136,8 @@ def test_bench_profile_json_contains_prefill_and_decode(tmp_path):
     result = subprocess.run(
         [
             "./build/qw35_bench",
+            "--decode-backend",
+            "accelerate",
             "--backend",
             "ref",
             "--profile",
@@ -119,6 +160,9 @@ def test_bench_profile_json_contains_prefill_and_decode(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     data = json.loads(out_path.read_text(encoding="utf-8"))
+    assert data["selected_backend"] == "mixed"
+    assert data["prefill_backend"] == "ref"
+    assert data["decode_backend"] == "accelerate"
     assert "prefill" in data
     assert "decode" in data
     assert "runtime" in data["prefill"]

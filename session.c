@@ -38,52 +38,123 @@ static void qw35_session_bind_profiler(qw35_session_t *session) {
         session->model.pack.page_size);
 }
 
+static int qw35_session_backend_kind_supported(qw35_backend_kind_t backend_kind) {
+    switch (backend_kind) {
+        case QW35_BACKEND_REF:
+            return 1;
+        case QW35_BACKEND_ACCELERATE:
+            return qw35_backend_accelerate_available() ? 1 : 0;
+        case QW35_BACKEND_METAL:
+            return qw35_backend_metal_available() ? 1 : 0;
+        default:
+            return 0;
+    }
+}
+
+static qw35_status_t qw35_session_apply_backend_kind(
+    qw35_session_t *session,
+    qw35_backend_kind_t backend_kind) {
+    qw35_backend_t next_backend = {0};
+
+    if (session == NULL) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (!qw35_session_backend_kind_supported(backend_kind)) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (session->backend_ready && session->model.backend.kind == backend_kind) {
+        qw35_session_bind_profiler(session);
+        return QW35_OK;
+    }
+
+    switch (backend_kind) {
+        case QW35_BACKEND_REF:
+            qw35_backend_init_ref(&next_backend);
+            break;
+        case QW35_BACKEND_ACCELERATE:
+            qw35_backend_init_accelerate(&next_backend);
+            break;
+        case QW35_BACKEND_METAL:
+            if (qw35_backend_init_metal(&next_backend) != QW35_OK) {
+                return QW35_ERR_INVALID_ARGUMENT;
+            }
+            break;
+        default:
+            return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    if (session->backend_ready) {
+        qw35_backend_destroy(&session->model.backend);
+    }
+    session->model.backend = next_backend;
+    session->backend_ready = 1;
+    qw35_session_bind_profiler(session);
+    return QW35_OK;
+}
+
 qw35_status_t qw35_session_open(const char *model_path, qw35_session_t *out) {
     return qw35_session_open_with_backend_kind(model_path, QW35_BACKEND_REF, out);
+}
+
+qw35_status_t qw35_session_open_with_backend_plan(
+    const char *model_path,
+    const qw35_session_backend_plan_t *backend_plan,
+    qw35_session_t *out) {
+    if (model_path == NULL || out == NULL) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (backend_plan == NULL ||
+        !qw35_session_backend_kind_supported(backend_plan->prefill_kind) ||
+        !qw35_session_backend_kind_supported(backend_plan->decode_kind)) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    memset(out, 0, sizeof(*out));
+    out->profile.phase = QW35_PROFILE_PHASE_NONE;
+    out->backend_plan = *backend_plan;
+    if (qw35_model_load(model_path, &out->model, &out->tokenizer) != QW35_OK) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (qw35_session_apply_backend_kind(out, backend_plan->prefill_kind) != QW35_OK) {
+        qw35_session_close(out);
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    return QW35_OK;
 }
 
 qw35_status_t qw35_session_open_with_backend_kind(
     const char *model_path,
     qw35_backend_kind_t backend_kind,
     qw35_session_t *out) {
-    if (model_path == NULL || out == NULL) {
+    qw35_session_backend_plan_t backend_plan = {
+        backend_kind,
+        backend_kind,
+    };
+
+    return qw35_session_open_with_backend_plan(model_path, &backend_plan, out);
+}
+
+qw35_status_t qw35_session_set_phase_backend(
+    qw35_session_t *session,
+    qw35_profile_phase_t phase) {
+    qw35_backend_kind_t backend_kind;
+
+    if (session == NULL) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
-    memset(out, 0, sizeof(*out));
-    out->profile.phase = QW35_PROFILE_PHASE_NONE;
-    if (qw35_model_load(model_path, &out->model, &out->tokenizer) != QW35_OK) {
-        return QW35_ERR_INVALID_ARGUMENT;
-    }
-
-    switch (backend_kind) {
-        case QW35_BACKEND_REF:
-            qw35_backend_init_ref(&out->model.backend);
-            qw35_session_bind_profiler(out);
-            return QW35_OK;
-        case QW35_BACKEND_ACCELERATE:
-            if (!qw35_backend_accelerate_available()) {
-                qw35_session_close(out);
-                return QW35_ERR_INVALID_ARGUMENT;
-            }
-            qw35_backend_init_accelerate(&out->model.backend);
-            qw35_session_bind_profiler(out);
-            return QW35_OK;
-        case QW35_BACKEND_METAL:
-            if (!qw35_backend_metal_available()) {
-                qw35_session_close(out);
-                return QW35_ERR_INVALID_ARGUMENT;
-            }
-            if (qw35_backend_init_metal(&out->model.backend) != QW35_OK) {
-                qw35_session_close(out);
-                return QW35_ERR_INVALID_ARGUMENT;
-            }
-            qw35_session_bind_profiler(out);
-            return QW35_OK;
+    switch (phase) {
+        case QW35_PROFILE_PHASE_PREFILL:
+            backend_kind = session->backend_plan.prefill_kind;
+            break;
+        case QW35_PROFILE_PHASE_DECODE:
+            backend_kind = session->backend_plan.decode_kind;
+            break;
         default:
-            qw35_session_close(out);
             return QW35_ERR_INVALID_ARGUMENT;
     }
+
+    return qw35_session_apply_backend_kind(session, backend_kind);
 }
 
 qw35_status_t qw35_session_prefill_ids(qw35_session_t *session, const int *ids, size_t count) {
@@ -92,6 +163,9 @@ qw35_status_t qw35_session_prefill_ids(qw35_session_t *session, const int *ids, 
     }
 
     if (qw35_session_reserve(session, count) != QW35_OK) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (qw35_session_set_phase_backend(session, QW35_PROFILE_PHASE_PREFILL) != QW35_OK) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
@@ -172,6 +246,9 @@ int qw35_session_decode_next(qw35_session_t *session) {
 
     next_token = qw35_sample_greedy(session->last_logits, session->last_logits_count);
     if (next_token < 0 || qw35_session_reserve(session, 1U) != QW35_OK) {
+        return -1;
+    }
+    if (qw35_session_set_phase_backend(session, QW35_PROFILE_PHASE_DECODE) != QW35_OK) {
         return -1;
     }
 

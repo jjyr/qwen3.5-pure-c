@@ -9,6 +9,11 @@
 extern "C" {
 #endif
 
+typedef struct qw35_session_backend_plan_s {
+    qw35_backend_kind_t prefill_kind;
+    qw35_backend_kind_t decode_kind;
+} qw35_session_backend_plan_t;
+
 typedef struct qw35_session_s {
     qw35_model_t model;
     qw35_tokenizer_t tokenizer;
@@ -25,13 +30,22 @@ typedef struct qw35_session_s {
     int has_last_token;
     int has_logits;
     qw35_profile_t profile;
+    qw35_session_backend_plan_t backend_plan;
+    int backend_ready;
 } qw35_session_t;
 
 qw35_status_t qw35_session_open(const char *model_path, qw35_session_t *out);
+qw35_status_t qw35_session_open_with_backend_plan(
+    const char *model_path,
+    const qw35_session_backend_plan_t *backend_plan,
+    qw35_session_t *out);
 qw35_status_t qw35_session_open_with_backend_kind(
     const char *model_path,
     qw35_backend_kind_t backend_kind,
     qw35_session_t *out);
+qw35_status_t qw35_session_set_phase_backend(
+    qw35_session_t *session,
+    qw35_profile_phase_t phase);
 qw35_status_t qw35_session_prefill_ids(qw35_session_t *session, const int *ids, size_t count);
 qw35_status_t qw35_session_prefill_text(qw35_session_t *session, const char *text);
 qw35_status_t qw35_session_prepare_generation(qw35_session_t *session, size_t max_new_tokens);

@@ -74,6 +74,8 @@ Useful CLI flags:
 - `--system <text>`
 - `--max-new-tokens <n>`
 - `--backend <name>`
+- `--prefill-backend <name>`
+- `--decode-backend <name>`
 - `--stream`
 
 For a pure C chat flow, pass `--chat`. The runtime wraps the prompt with the Qwen3.5 chat template in C, tokenizes it in C, and decodes generated text in C.
@@ -98,9 +100,9 @@ Example benchmark run:
   --warmup 1
 ```
 
-Add `--profile --profile-json-out /tmp/qw35-profile.json` to emit a machine-readable JSON profile for the last measured run.
+Add `--profile --profile-json-out /tmp/qw35-profile.json` to emit a machine-readable JSON profile for the last measured run. The JSON includes `selected_backend`, `prefill_backend`, and `decode_backend` so mixed-policy runs stay explicit in saved artifacts.
 
-The CLI and bench now accept `--backend ref`, `--backend accelerate`, and `--backend metal`.
+The CLI and bench accept `--backend ref`, `--backend accelerate`, and `--backend metal`. `--backend` sets both phases to the same runtime, while `--prefill-backend` and `--decode-backend` let you route prompt prefill and token decode separately. When the two phases differ, `qw35_bench` prints `backend=mixed` and records the per-phase backend names alongside the profile output.
 
 `metal` is currently a hybrid backend. It keeps reused projection weights resident in cached `MTLBuffer`s, reuses staging buffers across calls, and now auto-dispatches `gemm_f32_nt`: wide batch projections that benchmark well on this machine stay on Metal/MPS, while short or medium shapes fall back to `Accelerate`. `gemv_f32` also stays on `Accelerate` by default because profiling showed the synchronous Metal path was dominated by GPU wait time in decode. The backend is still hybrid: many attention, normalization, softmax, and recurrent-state ops remain on CPU / `Accelerate`, and outputs are still copied back to CPU for the rest of the runtime.
 

@@ -15,6 +15,18 @@ def test_cli_help():
     assert "--profile" in result.stdout
 
 
+def test_cli_help_mentions_prefill_and_decode_backend_flags():
+    result = subprocess.run(
+        ["./build/qw35_cli", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert "--prefill-backend" in result.stdout
+    assert "--decode-backend" in result.stdout
+
+
 def test_cli_accepts_prompt_ids_file(tmp_path):
     prompt_ids = tmp_path / "prompt_ids.txt"
     prompt_ids.write_text("1\n", encoding="utf-8")
