@@ -669,7 +669,7 @@ void qw35_model_free(qw35_model_t *model) {
         return;
     }
     qw35_backend_destroy(&model->backend);
-    if (model->pack.data != NULL) {
+    if (model->pack.storage_kind != QW35_PACK_STORAGE_NONE) {
         qw35_pack_close(&model->pack);
     } else {
         free((void *)model->embedding);

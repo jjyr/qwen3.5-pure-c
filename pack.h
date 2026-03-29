@@ -27,6 +27,12 @@ typedef enum qw35_pack_tensor_dtype_e {
     QW35_PACK_TENSOR_DTYPE_F32 = 1,
 } qw35_pack_tensor_dtype_t;
 
+typedef enum qw35_pack_storage_kind_e {
+    QW35_PACK_STORAGE_NONE = 0,
+    QW35_PACK_STORAGE_MALLOC = 1,
+    QW35_PACK_STORAGE_MMAP = 2,
+} qw35_pack_storage_kind_t;
+
 typedef struct qw35_pack_header_s {
     uint64_t magic;
     uint64_t version;
@@ -80,6 +86,10 @@ typedef struct qw35_pack_tensor_entry_s {
 typedef struct qw35_pack_file_s {
     uint8_t *data;
     size_t size;
+    qw35_pack_storage_kind_t storage_kind;
+    void *mapping_base;
+    size_t mapping_size;
+    size_t page_size;
     qw35_pack_header_t header;
     const qw35_pack_section_t *sections;
     const qw35_pack_tensor_entry_t *tensors;

@@ -7,6 +7,7 @@ Pure C (plus a little bit objective-C for metal) runtime experiments for Qwen3.5
 - All production `.c`/`.h` files and C unit tests live at the repository top level
 - Pure C public runtime and handwritten `Makefile`
 - Sectioned `QW35PACK` binary loader with metadata, tensor table, tensor data, tokenizer, and chat-template sections
+- Pack-backed model loads now use `mmap` when available, with malloc fallback for non-mappable paths
 - Packed runtime execution path that can prefill prompts, maintain decode state, and step through packed decoder layers
 - Bundled tiny `QW35PACK` fixture for smoke tests
 - `QW35TOK1` tokenizer format and embedded tokenizer-section loader

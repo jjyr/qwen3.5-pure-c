@@ -25,5 +25,15 @@ int main(void) {
         assert(out.version == 1);
     }
 
+    {
+        qw35_pack_file_t pack = {0};
+        assert(qw35_pack_load("/tmp/minimal.qw35", &pack) == QW35_OK);
+        assert(pack.storage_kind == QW35_PACK_STORAGE_MMAP);
+        assert(pack.mapping_base != NULL);
+        assert(pack.mapping_size >= sizeof(qw35_pack_header_t));
+        assert(pack.page_size > 0U);
+        qw35_pack_close(&pack);
+    }
+
     return 0;
 }

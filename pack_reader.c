@@ -1,11 +1,29 @@
 #include "pack.h"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static int qw35_pack_range_valid(size_t total_size, uint64_t offset, uint64_t size) {
     return offset <= total_size && size <= total_size - (size_t)offset;
+}
+
+static int qw35_pack_read_full(int fd, void *buffer, size_t size) {
+    size_t total = 0U;
+
+    while (total < size) {
+        ssize_t count = read(fd, (uint8_t *)buffer + total, size - total);
+        if (count <= 0) {
+            return 0;
+        }
+        total += (size_t)count;
+    }
+
+    return 1;
 }
 
 qw35_status_t qw35_pack_read_header(const char *path, qw35_pack_header_t *out) {
@@ -35,8 +53,9 @@ qw35_status_t qw35_pack_read_header(const char *path, qw35_pack_header_t *out) {
 }
 
 qw35_status_t qw35_pack_load(const char *path, qw35_pack_file_t *out) {
-    FILE *fp;
-    long file_size;
+    int fd;
+    struct stat st;
+    long page_size;
     const qw35_pack_section_t *tensor_data_section;
     size_t i;
 
@@ -46,36 +65,45 @@ qw35_status_t qw35_pack_load(const char *path, qw35_pack_file_t *out) {
 
     memset(out, 0, sizeof(*out));
 
-    fp = fopen(path, "rb");
-    if (fp == NULL) {
+    fd = open(path, O_RDONLY);
+    if (fd < 0) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
-    if (fseek(fp, 0, SEEK_END) != 0) {
-        fclose(fp);
+    if (fstat(fd, &st) != 0 ||
+        st.st_size < (off_t)sizeof(qw35_pack_header_t)) {
+        close(fd);
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
-    file_size = ftell(fp);
-    if (file_size < (long)sizeof(qw35_pack_header_t) ||
-        fseek(fp, 0, SEEK_SET) != 0) {
-        fclose(fp);
-        return QW35_ERR_INVALID_ARGUMENT;
+    out->size = (size_t)st.st_size;
+    page_size = sysconf(_SC_PAGESIZE);
+    if (page_size > 0L) {
+        out->page_size = (size_t)page_size;
     }
 
-    out->data = (uint8_t *)malloc((size_t)file_size);
-    if (out->data == NULL) {
-        fclose(fp);
-        return QW35_ERR_INVALID_ARGUMENT;
+    out->mapping_base = mmap(NULL, out->size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (out->mapping_base != MAP_FAILED) {
+        out->data = (uint8_t *)out->mapping_base;
+        out->mapping_size = out->size;
+        out->storage_kind = QW35_PACK_STORAGE_MMAP;
+    } else {
+        out->mapping_base = NULL;
+        out->mapping_size = 0U;
+        out->data = (uint8_t *)malloc(out->size);
+        if (out->data == NULL || lseek(fd, 0, SEEK_SET) < 0 ||
+            !qw35_pack_read_full(fd, out->data, out->size)) {
+            close(fd);
+            qw35_pack_close(out);
+            return QW35_ERR_INVALID_ARGUMENT;
+        }
+        out->storage_kind = QW35_PACK_STORAGE_MALLOC;
     }
-    out->size = (size_t)file_size;
 
-    if (fread(out->data, out->size, 1, fp) != 1) {
-        fclose(fp);
+    if (close(fd) != 0) {
         qw35_pack_close(out);
         return QW35_ERR_INVALID_ARGUMENT;
     }
-    fclose(fp);
 
     memcpy(&out->header, out->data, sizeof(out->header));
     if (out->header.magic != QW35_PACK_MAGIC || out->header.version != 1U) {
@@ -128,7 +156,13 @@ void qw35_pack_close(qw35_pack_file_t *pack) {
         return;
     }
 
-    free(pack->data);
+    if (pack->storage_kind == QW35_PACK_STORAGE_MMAP) {
+        if (pack->mapping_base != NULL && pack->mapping_size > 0U) {
+            munmap(pack->mapping_base, pack->mapping_size);
+        }
+    } else {
+        free(pack->data);
+    }
     memset(pack, 0, sizeof(*pack));
 }
 
