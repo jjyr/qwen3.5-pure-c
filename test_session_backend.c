@@ -12,5 +12,13 @@ int main(void) {
                &session) == QW35_OK);
     assert(session.model.backend.kind == QW35_BACKEND_ACCELERATE);
     qw35_session_close(&session);
+    if (qw35_backend_metal_available()) {
+        assert(qw35_session_open_with_backend_kind(
+                   "tests/fixtures/tiny_model.qw35",
+                   QW35_BACKEND_METAL,
+                   &session) == QW35_OK);
+        assert(session.model.backend.kind == QW35_BACKEND_METAL);
+        qw35_session_close(&session);
+    }
     return 0;
 }

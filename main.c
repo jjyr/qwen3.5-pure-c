@@ -156,6 +156,23 @@ static void qw35_print_stats(const qw35_turn_stats_t *stats) {
         decode_tok_s);
 }
 
+static void qw35_print_profile(
+    FILE *stream,
+    const qw35_session_t *session,
+    const qw35_turn_stats_t *stats) {
+    const qw35_profile_t *profile;
+
+    if (stream == NULL || session == NULL || stats == NULL) {
+        return;
+    }
+    profile = qw35_session_profile(session);
+    if (profile == NULL || !profile->enabled) {
+        return;
+    }
+    qw35_profile_print_phase_summary(stream, profile, QW35_PROFILE_PHASE_PREFILL, stats->prefill_seconds);
+    qw35_profile_print_phase_summary(stream, profile, QW35_PROFILE_PHASE_DECODE, stats->decode_seconds);
+}
+
 static int qw35_backend_kind_from_name(const char *name, qw35_backend_kind_t *out_kind) {
     if (name == NULL || out_kind == NULL) {
         return 0;
@@ -166,6 +183,10 @@ static int qw35_backend_kind_from_name(const char *name, qw35_backend_kind_t *ou
     }
     if (strcmp(name, "accelerate") == 0) {
         *out_kind = QW35_BACKEND_ACCELERATE;
+        return 1;
+    }
+    if (strcmp(name, "metal") == 0) {
+        *out_kind = QW35_BACKEND_METAL;
         return 1;
     }
     return 0;
@@ -386,7 +407,8 @@ static int qw35_run_text_turn(
     int chat_mode,
     int max_new_tokens,
     const char *chat_prefix,
-    int stats_mode) {
+    int stats_mode,
+    int profile_mode) {
     size_t history_before;
     qw35_turn_stats_t stats = {0};
     double prefill_start;
@@ -396,6 +418,9 @@ static int qw35_run_text_turn(
         return 0;
     }
 
+    if (profile_mode) {
+        qw35_session_reset_profile(session);
+    }
     history_before = session->history_len;
     prefill_start = qw35_now_seconds();
     if (qw35_session_prefill_text(session, prefill_text) != QW35_OK) {
@@ -419,6 +444,9 @@ static int qw35_run_text_turn(
     if (stats_mode) {
         qw35_print_stats(&stats);
     }
+    if (profile_mode) {
+        qw35_print_profile(stderr, session, &stats);
+    }
     return 1;
 }
 
@@ -430,12 +458,16 @@ static int qw35_run_single(
     qw35_backend_kind_t backend_kind,
     int chat_mode,
     int max_new_tokens,
-    int stats_mode) {
+    int stats_mode,
+    int profile_mode) {
     qw35_session_t session = {0};
 
     if (qw35_session_open_with_backend_kind(model_path, backend_kind, &session) != QW35_OK) {
         fprintf(stderr, "failed to open model\n");
         return 1;
+    }
+    if (profile_mode) {
+        qw35_session_set_profiling(&session, 1);
     }
 
     if (chat_mode) {
@@ -447,7 +479,7 @@ static int qw35_run_single(
             fprintf(stderr, "failed to prefill prompt\n");
             return 1;
         }
-        ok = qw35_run_text_turn(&session, chat_prompt, prompt, 1, max_new_tokens, NULL, stats_mode);
+        ok = qw35_run_text_turn(&session, chat_prompt, prompt, 1, max_new_tokens, NULL, stats_mode, profile_mode);
         free(chat_prompt);
         qw35_session_close(&session);
         return ok ? 0 : 1;
@@ -465,6 +497,9 @@ static int qw35_run_single(
             qw35_session_close(&session);
             fprintf(stderr, "failed to prefill prompt\n");
             return 1;
+        }
+        if (profile_mode) {
+            qw35_session_reset_profile(&session);
         }
 
         prefill_start = qw35_now_seconds();
@@ -486,11 +521,14 @@ static int qw35_run_single(
         if (stats_mode) {
             qw35_print_stats(&stats);
         }
+        if (profile_mode) {
+            qw35_print_profile(stderr, &session, &stats);
+        }
         qw35_session_close(&session);
         return 0;
     }
 
-    if (!qw35_run_text_turn(&session, prompt, prompt, 0, max_new_tokens, NULL, stats_mode)) {
+    if (!qw35_run_text_turn(&session, prompt, prompt, 0, max_new_tokens, NULL, stats_mode, profile_mode)) {
         qw35_session_close(&session);
         return 1;
     }
@@ -506,7 +544,8 @@ static int qw35_run_interactive(
     qw35_backend_kind_t backend_kind,
     int chat_mode,
     int max_new_tokens,
-    int stats_mode) {
+    int stats_mode,
+    int profile_mode) {
     const int show_repl_prompts = isatty(fileno(stdin)) && isatty(fileno(stdout));
     int first_chat_turn = 1;
     qw35_session_t chat_session = {0};
@@ -514,6 +553,9 @@ static int qw35_run_interactive(
     if (chat_mode && qw35_session_open_with_backend_kind(model_path, backend_kind, &chat_session) != QW35_OK) {
         fprintf(stderr, "failed to open model\n");
         return 1;
+    }
+    if (chat_mode && profile_mode) {
+        qw35_session_set_profiling(&chat_session, 1);
     }
 
     if (initial_prompt != NULL && initial_prompt[0] != '\0') {
@@ -533,7 +575,8 @@ static int qw35_run_interactive(
                 1,
                 max_new_tokens,
                 show_repl_prompts ? "assistant> " : NULL,
-                stats_mode);
+                stats_mode,
+                profile_mode);
             free(chat_prompt);
             if (!ok) {
                 qw35_session_close(&chat_session);
@@ -548,7 +591,10 @@ static int qw35_run_interactive(
                 fprintf(stderr, "failed to open model\n");
                 return 1;
             }
-            ok = qw35_run_text_turn(&session, initial_prompt, initial_prompt, 0, max_new_tokens, NULL, stats_mode);
+            if (profile_mode) {
+                qw35_session_set_profiling(&session, 1);
+            }
+            ok = qw35_run_text_turn(&session, initial_prompt, initial_prompt, 0, max_new_tokens, NULL, stats_mode, profile_mode);
             qw35_session_close(&session);
             if (!ok) {
                 return 1;
@@ -594,7 +640,8 @@ static int qw35_run_interactive(
                 1,
                 max_new_tokens,
                 show_repl_prompts ? "assistant> " : NULL,
-                stats_mode);
+                stats_mode,
+                profile_mode);
             free(chat_prompt);
             free(line);
             if (!ok) {
@@ -611,7 +658,10 @@ static int qw35_run_interactive(
                 fprintf(stderr, "failed to open model\n");
                 return 1;
             }
-            ok = qw35_run_text_turn(&session, line, line, 0, max_new_tokens, NULL, stats_mode);
+            if (profile_mode) {
+                qw35_session_set_profiling(&session, 1);
+            }
+            ok = qw35_run_text_turn(&session, line, line, 0, max_new_tokens, NULL, stats_mode, profile_mode);
             qw35_session_close(&session);
             free(line);
             if (!ok) {
@@ -632,6 +682,7 @@ static void qw35_print_help(void) {
     puts("  --chat");
     puts("  --interactive");
     puts("  --stats");
+    puts("  --profile");
     puts("  --prompt <text>");
     puts("  --prompt-ids-file <path>");
     puts("  --backend <name>");
@@ -653,6 +704,7 @@ int main(int argc, char **argv) {
     int chat_mode = 0;
     int interactive_mode = 0;
     int stats_mode = 0;
+    int profile_mode = 0;
     int max_new_tokens = 1;
     int i;
 
@@ -671,6 +723,10 @@ int main(int argc, char **argv) {
         }
         if (strcmp(argv[i], "--stats") == 0) {
             stats_mode = 1;
+            continue;
+        }
+        if (strcmp(argv[i], "--profile") == 0) {
+            profile_mode = 1;
             continue;
         }
         if (strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
@@ -728,6 +784,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "accelerate backend unavailable\n");
         return 1;
     }
+    if (backend_kind == QW35_BACKEND_METAL && !qw35_backend_metal_available()) {
+        fprintf(stderr, "metal backend unavailable\n");
+        return 1;
+    }
 
     if (interactive_mode) {
         return qw35_run_interactive(
@@ -737,7 +797,8 @@ int main(int argc, char **argv) {
             backend_kind,
             chat_mode,
             max_new_tokens,
-            stats_mode);
+            stats_mode,
+            profile_mode);
     }
 
     return qw35_run_single(
@@ -748,5 +809,6 @@ int main(int argc, char **argv) {
         backend_kind,
         chat_mode,
         max_new_tokens,
-        stats_mode);
+        stats_mode,
+        profile_mode);
 }

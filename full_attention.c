@@ -86,9 +86,9 @@ qw35_status_t qw35_full_attention_forward_ex(
     }
 
     if (use_batch_gemm) {
-        backend->ops.gemm_f32_nt(input, layer->q_proj, q_gate, layer->seq_len, q_proj_rows, layer->hidden_size);
-        backend->ops.gemm_f32_nt(input, layer->k_proj, k_proj, layer->seq_len, kv_rows, layer->hidden_size);
-        backend->ops.gemm_f32_nt(input, layer->v_proj, v_proj, layer->seq_len, kv_rows, layer->hidden_size);
+        backend->ops.gemm_f32_nt(backend, input, layer->q_proj, q_gate, layer->seq_len, q_proj_rows, layer->hidden_size);
+        backend->ops.gemm_f32_nt(backend, input, layer->k_proj, k_proj, layer->seq_len, kv_rows, layer->hidden_size);
+        backend->ops.gemm_f32_nt(backend, input, layer->v_proj, v_proj, layer->seq_len, kv_rows, layer->hidden_size);
     }
 
     for (token = 0; token < layer->seq_len; ++token) {
@@ -103,31 +103,31 @@ qw35_status_t qw35_full_attention_forward_ex(
 
         memset(attn_token, 0, attn_dim * sizeof(float));
         if (!use_batch_gemm) {
-            backend->ops.gemv_f32(layer->q_proj, x, q_token, q_proj_rows, layer->hidden_size);
-            backend->ops.gemv_f32(layer->k_proj, x, k_token, kv_rows, layer->hidden_size);
-            backend->ops.gemv_f32(layer->v_proj, x, v_token, kv_rows, layer->hidden_size);
+            backend->ops.gemv_f32(backend, layer->q_proj, x, q_token, q_proj_rows, layer->hidden_size);
+            backend->ops.gemv_f32(backend, layer->k_proj, x, k_token, kv_rows, layer->hidden_size);
+            backend->ops.gemv_f32(backend, layer->v_proj, x, v_token, kv_rows, layer->hidden_size);
         }
 
         for (h = 0; h < layer->num_heads; ++h) {
             float *q_head = query + h * layer->head_dim;
             const float *cos = layer->cos + token * layer->rotary_dim;
             const float *sin = layer->sin + token * layer->rotary_dim;
-            if (backend->ops.rmsnorm_f32(q_head, layer->q_norm_weight, layer->head_dim, 1e-6f, q_head) != QW35_OK) {
+            if (backend->ops.rmsnorm_f32(backend, q_head, layer->q_norm_weight, layer->head_dim, 1e-6f, q_head) != QW35_OK) {
                 qw35_arena_reset(arena, mark);
                 return QW35_ERR_INVALID_ARGUMENT;
             }
-            backend->ops.rope_apply_f32(q_head, q_head, cos, sin, 1, layer->head_dim, layer->rotary_dim);
+            backend->ops.rope_apply_f32(backend, q_head, q_head, cos, sin, 1, layer->head_dim, layer->rotary_dim);
         }
 
         for (h = 0; h < layer->num_key_value_heads; ++h) {
             float *k_head = k_token + h * layer->head_dim;
             const float *cos = layer->cos + token * layer->rotary_dim;
             const float *sin = layer->sin + token * layer->rotary_dim;
-            if (backend->ops.rmsnorm_f32(k_head, layer->k_norm_weight, layer->head_dim, 1e-6f, k_head) != QW35_OK) {
+            if (backend->ops.rmsnorm_f32(backend, k_head, layer->k_norm_weight, layer->head_dim, 1e-6f, k_head) != QW35_OK) {
                 qw35_arena_reset(arena, mark);
                 return QW35_ERR_INVALID_ARGUMENT;
             }
-            backend->ops.rope_apply_f32(k_head, k_head, cos, sin, 1, layer->head_dim, layer->rotary_dim);
+            backend->ops.rope_apply_f32(backend, k_head, k_head, cos, sin, 1, layer->head_dim, layer->rotary_dim);
         }
 
         if (qw35_kv_cache_append(cache, k_token, v_token) != QW35_OK) {
@@ -145,19 +145,19 @@ qw35_status_t qw35_full_attention_forward_ex(
                 const float *cached_k =
                     cache->key + pos * qkv_group_size + kv_head * layer->head_dim;
                 if (backend->ops.dot_f32 != NULL) {
-                    scores[pos] = backend->ops.dot_f32(query + h * layer->head_dim, cached_k, layer->head_dim) * scale;
+                    scores[pos] = backend->ops.dot_f32(backend, query + h * layer->head_dim, cached_k, layer->head_dim) * scale;
                 } else {
                     scores[pos] = qw35_dot(query + h * layer->head_dim, cached_k, layer->head_dim) * scale;
                 }
             }
-            backend->ops.softmax_f32(scores, scores, cache->length);
+            backend->ops.softmax_f32(backend, scores, scores, cache->length);
 
             for (pos = 0; pos < cache->length; ++pos) {
                 const float *cached_v =
                     cache->value + pos * qkv_group_size + kv_head * layer->head_dim;
                 float *attn_head = attn_token + h * layer->head_dim;
                 if (backend->ops.axpy_f32 != NULL) {
-                    backend->ops.axpy_f32(scores[pos], cached_v, attn_head, layer->head_dim);
+                    backend->ops.axpy_f32(backend, scores[pos], cached_v, attn_head, layer->head_dim);
                 } else {
                     qw35_axpy_scalar(scores[pos], cached_v, attn_head, layer->head_dim);
                 }
@@ -170,10 +170,11 @@ qw35_status_t qw35_full_attention_forward_ex(
     }
 
     if (use_batch_gemm) {
-        backend->ops.gemm_f32_nt(attn_flat, layer->o_proj, output, layer->seq_len, layer->hidden_size, attn_dim);
+        backend->ops.gemm_f32_nt(backend, attn_flat, layer->o_proj, output, layer->seq_len, layer->hidden_size, attn_dim);
     } else {
         for (token = 0; token < layer->seq_len; ++token) {
             backend->ops.gemv_f32(
+                backend,
                 layer->o_proj,
                 attn_flat + token * attn_dim,
                 output + token * layer->hidden_size,

@@ -24,6 +24,7 @@ typedef struct qw35_session_s {
     int last_token;
     int has_last_token;
     int has_logits;
+    qw35_profile_t profile;
 } qw35_session_t;
 
 qw35_status_t qw35_session_open(const char *model_path, qw35_session_t *out);
@@ -35,6 +36,9 @@ qw35_status_t qw35_session_prefill_ids(qw35_session_t *session, const int *ids, 
 qw35_status_t qw35_session_prefill_text(qw35_session_t *session, const char *text);
 qw35_status_t qw35_session_prepare_generation(qw35_session_t *session, size_t max_new_tokens);
 int qw35_session_decode_next(qw35_session_t *session);
+void qw35_session_reset_profile(qw35_session_t *session);
+void qw35_session_set_profiling(qw35_session_t *session, int enabled);
+const qw35_profile_t *qw35_session_profile(const qw35_session_t *session);
 void qw35_session_close(qw35_session_t *session);
 
 #ifdef __cplusplus

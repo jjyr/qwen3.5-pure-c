@@ -3,11 +3,30 @@
 #include <math.h>
 #include <stddef.h>
 
+static double qw35_backend_profile_start(const qw35_backend_t *backend) {
+    if (backend == NULL || backend->profile == NULL || !backend->profile->enabled) {
+        return 0.0;
+    }
+    return qw35_profile_now_seconds();
+}
+
+static void qw35_backend_profile_finish(
+    const qw35_backend_t *backend,
+    qw35_profile_backend_bucket_t bucket,
+    double start_time) {
+    if (backend == NULL || backend->profile == NULL || !backend->profile->enabled || start_time == 0.0) {
+        return;
+    }
+    qw35_profile_add_backend(backend->profile, bucket, qw35_profile_now_seconds() - start_time);
+}
+
 static void qw35_ref_gemm_f32(
+    const qw35_backend_t *backend,
     const float *a, const float *b, float *c, size_t m, size_t n, size_t k) {
     size_t row;
     size_t col;
     size_t depth;
+    double start_time = qw35_backend_profile_start(backend);
 
     for (row = 0; row < m; ++row) {
         for (col = 0; col < n; ++col) {
@@ -18,13 +37,16 @@ static void qw35_ref_gemm_f32(
             c[row * n + col] = acc;
         }
     }
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_GEMM, start_time);
 }
 
 static void qw35_ref_gemm_f32_nt(
+    const qw35_backend_t *backend,
     const float *a, const float *b, float *c, size_t m, size_t n, size_t k) {
     size_t row;
     size_t col;
     size_t depth;
+    double start_time = qw35_backend_profile_start(backend);
 
     for (row = 0; row < m; ++row) {
         for (col = 0; col < n; ++col) {
@@ -35,12 +57,15 @@ static void qw35_ref_gemm_f32_nt(
             c[row * n + col] = acc;
         }
     }
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_GEMM_NT, start_time);
 }
 
 static void qw35_ref_gemv_f32(
+    const qw35_backend_t *backend,
     const float *a, const float *x, float *y, size_t m, size_t k) {
     size_t row;
     size_t col;
+    double start_time = qw35_backend_profile_start(backend);
 
     for (row = 0; row < m; ++row) {
         float acc = 0.0f;
@@ -49,34 +74,100 @@ static void qw35_ref_gemv_f32(
         }
         y[row] = acc;
     }
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_GEMV, start_time);
 }
 
-static void qw35_ref_axpy_f32(float alpha, const float *x, float *y, size_t n) {
+static void qw35_ref_gemv_f32_transpose(
+    const qw35_backend_t *backend,
+    const float *a,
+    const float *x,
+    float *y,
+    size_t m,
+    size_t n) {
+    size_t row;
+    size_t col;
+    double start_time = qw35_backend_profile_start(backend);
+
+    for (col = 0; col < n; ++col) {
+        float acc = 0.0f;
+        for (row = 0; row < m; ++row) {
+            acc += a[row * n + col] * x[row];
+        }
+        y[col] = acc;
+    }
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_GEMV_T, start_time);
+}
+
+static void qw35_ref_axpy_f32(
+    const qw35_backend_t *backend,
+    float alpha,
+    const float *x,
+    float *y,
+    size_t n) {
     size_t i;
+    double start_time = qw35_backend_profile_start(backend);
 
     for (i = 0; i < n; ++i) {
         y[i] += alpha * x[i];
     }
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_AXPY, start_time);
 }
 
-static void qw35_ref_mul_f32(const float *x, const float *y, float *out, size_t n) {
+static void qw35_ref_mul_f32(
+    const qw35_backend_t *backend,
+    const float *x,
+    const float *y,
+    float *out,
+    size_t n) {
     size_t i;
+    double start_time = qw35_backend_profile_start(backend);
 
     for (i = 0; i < n; ++i) {
         out[i] = x[i] * y[i];
     }
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_MUL, start_time);
 }
 
-static void qw35_ref_scale_f32(const float *x, float alpha, float *out, size_t n) {
+static void qw35_ref_scale_f32(
+    const qw35_backend_t *backend,
+    const float *x,
+    float alpha,
+    float *out,
+    size_t n) {
     size_t i;
+    double start_time = qw35_backend_profile_start(backend);
 
     for (i = 0; i < n; ++i) {
         out[i] = x[i] * alpha;
     }
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_SCALE, start_time);
+}
+
+static void qw35_ref_ger_f32(
+    const qw35_backend_t *backend,
+    float alpha,
+    const float *x,
+    const float *y,
+    float *a,
+    size_t m,
+    size_t n) {
+    size_t row;
+    size_t col;
+    double start_time = qw35_backend_profile_start(backend);
+
+    for (row = 0; row < m; ++row) {
+        float scaled = alpha * x[row];
+        for (col = 0; col < n; ++col) {
+            a[row * n + col] += scaled * y[col];
+        }
+    }
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_GER, start_time);
 }
 
 static void qw35_ref_gemm_f16_f32accum(
+    const qw35_backend_t *backend,
     const void *a, const void *b, float *c, size_t m, size_t n, size_t k) {
+    (void)backend;
     (void)a;
     (void)b;
     (void)c;
@@ -86,10 +177,12 @@ static void qw35_ref_gemm_f16_f32accum(
 }
 
 static qw35_status_t qw35_ref_rmsnorm(
+    const qw35_backend_t *backend,
     const float *x, const float *weight, size_t n, float eps, float *out) {
     size_t i;
     float mean = 0.0f;
     float inv_rms;
+    double start_time = qw35_backend_profile_start(backend);
 
     for (i = 0; i < n; ++i) {
         mean += x[i] * x[i];
@@ -102,21 +195,25 @@ static qw35_status_t qw35_ref_rmsnorm(
         out[i] = x[i] * inv_rms * (1.0f + weight[i]);
     }
 
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_RMSNORM, start_time);
     return QW35_OK;
 }
 
-static void qw35_ref_silu(const float *x, float *out, size_t n) {
+static void qw35_ref_silu(const qw35_backend_t *backend, const float *x, float *out, size_t n) {
     size_t i;
+    double start_time = qw35_backend_profile_start(backend);
 
     for (i = 0; i < n; ++i) {
         out[i] = x[i] / (1.0f + expf(-x[i]));
     }
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_SILU, start_time);
 }
 
-static void qw35_ref_softmax(const float *x, float *out, size_t n) {
+static void qw35_ref_softmax(const qw35_backend_t *backend, const float *x, float *out, size_t n) {
     float max_value = x[0];
     float sum = 0.0f;
     size_t i;
+    double start_time = qw35_backend_profile_start(backend);
 
     for (i = 1; i < n; ++i) {
         if (x[i] > max_value) {
@@ -136,13 +233,16 @@ static void qw35_ref_softmax(const float *x, float *out, size_t n) {
     for (i = 0; i < n; ++i) {
         out[i] /= sum;
     }
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_SOFTMAX, start_time);
 }
 
 static void qw35_ref_rope_apply(
+    const qw35_backend_t *backend,
     float *q, float *k, const float *cos, const float *sin,
     size_t num_heads, size_t head_dim, size_t rotary_dim) {
     size_t h;
     size_t i;
+    double start_time = qw35_backend_profile_start(backend);
 
     for (h = 0; h < num_heads; ++h) {
         float *q_head = q + h * head_dim;
@@ -161,6 +261,20 @@ static void qw35_ref_rope_apply(
             k_head[i + 1] = k1 * c + k0 * s;
         }
     }
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_ROPE, start_time);
+}
+
+static float qw35_ref_backend_dot_f32(
+    const qw35_backend_t *backend,
+    const float *x,
+    const float *y,
+    size_t n) {
+    float result;
+    double start_time = qw35_backend_profile_start(backend);
+
+    result = qw35_ref_dot_f32(x, y, n);
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_DOT, start_time);
+    return result;
 }
 
 void qw35_backend_init_ref(qw35_backend_t *backend) {
@@ -169,18 +283,36 @@ void qw35_backend_init_ref(qw35_backend_t *backend) {
     }
 
     backend->kind = QW35_BACKEND_REF;
-    backend->ops.dot_f32 = qw35_ref_dot_f32;
+    backend->ops.dot_f32 = qw35_ref_backend_dot_f32;
     backend->ops.axpy_f32 = qw35_ref_axpy_f32;
     backend->ops.mul_f32 = qw35_ref_mul_f32;
     backend->ops.scale_f32 = qw35_ref_scale_f32;
     backend->ops.gemv_f32 = qw35_ref_gemv_f32;
+    backend->ops.gemv_f32_transpose = qw35_ref_gemv_f32_transpose;
     backend->ops.gemm_f32 = qw35_ref_gemm_f32;
     backend->ops.gemm_f32_nt = qw35_ref_gemm_f32_nt;
+    backend->ops.ger_f32 = qw35_ref_ger_f32;
     backend->ops.gemm_f16_f32accum = qw35_ref_gemm_f16_f32accum;
     backend->ops.rmsnorm_f32 = qw35_ref_rmsnorm;
     backend->ops.silu_f32 = qw35_ref_silu;
     backend->ops.softmax_f32 = qw35_ref_softmax;
     backend->ops.rope_apply_f32 = qw35_ref_rope_apply;
+    backend->state = NULL;
+    backend->destroy = NULL;
+}
+
+void qw35_backend_destroy(qw35_backend_t *backend) {
+    qw35_backend_destroy_fn destroy;
+
+    if (backend == NULL) {
+        return;
+    }
+
+    destroy = backend->destroy;
+    if (destroy != NULL) {
+        destroy(backend);
+    }
+    qw35_backend_init_ref(backend);
 }
 
 #ifndef QW35_BUILD_METAL

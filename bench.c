@@ -13,6 +13,8 @@ typedef struct qw35_bench_run_s {
     double prefill_seconds;
     double decode_seconds;
     double wall_seconds;
+    int has_profile;
+    qw35_profile_t profile;
 } qw35_bench_run_t;
 
 typedef struct qw35_metric_summary_s {
@@ -68,6 +70,10 @@ static int qw35_backend_kind_from_name(const char *name, qw35_backend_kind_t *ou
     }
     if (strcmp(name, "accelerate") == 0) {
         *out_kind = QW35_BACKEND_ACCELERATE;
+        return 1;
+    }
+    if (strcmp(name, "metal") == 0) {
+        *out_kind = QW35_BACKEND_METAL;
         return 1;
     }
     return 0;
@@ -129,6 +135,7 @@ static int qw35_run_benchmark_once(
     qw35_backend_kind_t backend_kind,
     int max_new_tokens,
     int chat_mode,
+    int profile_mode,
     qw35_bench_run_t *out_stats) {
     qw35_session_t session = {0};
     int *ids = NULL;
@@ -147,6 +154,10 @@ static int qw35_run_benchmark_once(
     memset(out_stats, 0, sizeof(*out_stats));
     if (qw35_session_open_with_backend_kind(model_path, backend_kind, &session) != QW35_OK) {
         return 0;
+    }
+    if (profile_mode) {
+        qw35_session_set_profiling(&session, 1);
+        qw35_session_reset_profile(&session);
     }
 
     if (!qw35_encode_prompt(&session.tokenizer, prompt, &ids, &prompt_tokens)) {
@@ -189,6 +200,11 @@ static int qw35_run_benchmark_once(
     out_stats->prefill_seconds = prefill_end - prefill_start;
     out_stats->decode_seconds = decode_end - decode_start;
     out_stats->wall_seconds = out_stats->prefill_seconds + out_stats->decode_seconds;
+    if (profile_mode) {
+        const qw35_profile_t *profile = qw35_session_profile(&session);
+        out_stats->profile = *profile;
+        out_stats->has_profile = 1;
+    }
 
     free(ids);
     qw35_session_close(&session);
@@ -264,6 +280,7 @@ static void qw35_print_help(void) {
     puts("  --max-new-tokens <n>");
     puts("  --runs <n>");
     puts("  --warmup <n>");
+    puts("  --profile");
 }
 
 int main(int argc, char **argv) {
@@ -285,6 +302,7 @@ int main(int argc, char **argv) {
     int max_new_tokens = 32;
     int run_count = 5;
     int warmup_count = 1;
+    int profile_mode = 0;
     int i;
 
     for (i = 1; i < argc; ++i) {
@@ -333,6 +351,10 @@ int main(int argc, char **argv) {
             }
             continue;
         }
+        if (strcmp(argv[i], "--profile") == 0) {
+            profile_mode = 1;
+            continue;
+        }
     }
 
     if (model_path == NULL) {
@@ -345,6 +367,14 @@ int main(int argc, char **argv) {
     }
     if (!qw35_backend_kind_from_name(backend_name, &backend_kind)) {
         fprintf(stderr, "unsupported --backend\n");
+        return 1;
+    }
+    if (backend_kind == QW35_BACKEND_ACCELERATE && !qw35_backend_accelerate_available()) {
+        fprintf(stderr, "accelerate backend unavailable\n");
+        return 1;
+    }
+    if (backend_kind == QW35_BACKEND_METAL && !qw35_backend_metal_available()) {
+        fprintf(stderr, "metal backend unavailable\n");
         return 1;
     }
 
@@ -384,7 +414,7 @@ int main(int argc, char **argv) {
 
     for (i = 0; i < warmup_count; ++i) {
         qw35_bench_run_t warmup = {0};
-        if (!qw35_run_benchmark_once(model_path, bench_prompt, backend_kind, max_new_tokens, chat_mode, &warmup)) {
+        if (!qw35_run_benchmark_once(model_path, bench_prompt, backend_kind, max_new_tokens, chat_mode, 0, &warmup)) {
             fprintf(stderr, "benchmark warmup failed\n");
             free(bench_prompt);
             free(runs);
@@ -408,7 +438,14 @@ int main(int argc, char **argv) {
         max_new_tokens);
 
     for (i = 0; i < run_count; ++i) {
-        if (!qw35_run_benchmark_once(model_path, bench_prompt, backend_kind, max_new_tokens, chat_mode, runs + i)) {
+        if (!qw35_run_benchmark_once(
+                model_path,
+                bench_prompt,
+                backend_kind,
+                max_new_tokens,
+                chat_mode,
+                profile_mode,
+                runs + i)) {
             fprintf(stderr, "benchmark run failed\n");
             free(bench_prompt);
             free(runs);
@@ -444,6 +481,10 @@ int main(int argc, char **argv) {
             runs[i].wall_seconds,
             prefill_tok_s[i],
             decode_tok_s[i]);
+        if (runs[i].has_profile) {
+            qw35_profile_print_phase_summary(stdout, &runs[i].profile, QW35_PROFILE_PHASE_PREFILL, runs[i].prefill_seconds);
+            qw35_profile_print_phase_summary(stdout, &runs[i].profile, QW35_PROFILE_PHASE_DECODE, runs[i].decode_seconds);
+        }
     }
 
     printf("summary:\n");

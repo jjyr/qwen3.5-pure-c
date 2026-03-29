@@ -10,7 +10,7 @@ Pure C (plus a little bit objective-C for metal) runtime experiments for Qwen3.5
 - Packed runtime execution path that can prefill prompts, maintain decode state, and step through packed decoder layers
 - Bundled tiny `QW35PACK` fixture for smoke tests
 - `QW35TOK1` tokenizer format and embedded tokenizer-section loader
-- Reference, `Accelerate`, and thin `Metal` backend entry points
+- Reference, `Accelerate`, and first-phase hybrid `Metal` backend entry points
 - Per-layer kernels for gated full-attention and gated linear-attention, plus packed full-layer decode coverage
 
 ## Build
@@ -68,6 +68,7 @@ Useful CLI flags:
 - `--chat`
 - `--interactive`
 - `--stats`
+- `--profile`
 - `--prompt <text>`
 - `--system <text>`
 - `--max-new-tokens <n>`
@@ -79,6 +80,8 @@ For a pure C chat flow, pass `--chat`. The runtime wraps the prompt with the Qwe
 For an interactive REPL, add `--interactive`. In chat mode the same session stays alive across turns, so you can ask follow-up questions without restarting the process. Type `/exit` or `/quit` to stop.
 
 For throughput reporting, add `--stats`. Each turn prints `prompt_tokens`, `generated_tokens`, `prefill_tok_s`, and `decode_tok_s` to `stderr`.
+
+For runtime hotspot breakdowns, add `--profile`. The CLI and bench print separate `prefill` and `decode` summaries with high-level runtime buckets, backend op totals, and Metal copy/sync counters when the Metal backend is selected.
 
 For repeatable performance measurements, use `qw35_bench`. It runs warmup iterations, repeats the same prompt multiple times, and reports per-run plus aggregate `prefill`, `decode`, `wall`, and `tok/s` statistics.
 
@@ -93,6 +96,13 @@ Example benchmark run:
   --runs 5 \
   --warmup 1
 ```
+
+The CLI and bench now accept `--backend ref`, `--backend accelerate`, and `--backend metal`.
+
+`metal` is currently a hybrid backend. It keeps reused projection weights resident in cached `MTLBuffer`s, reuses staging buffers across calls, and now auto-dispatches `gemm_f32_nt`: wide batch projections that benchmark well on this machine stay on Metal/MPS, while short or medium shapes fall back to `Accelerate`. `gemv_f32` also stays on `Accelerate` by default because profiling showed the synchronous Metal path was dominated by GPU wait time in decode. The backend is still hybrid: many attention, normalization, softmax, and recurrent-state ops remain on CPU / `Accelerate`, and outputs are still copied back to CPU for the rest of the runtime.
+
+If you want to experiment with the older Metal `gemv` path, set `QW35_METAL_GEMV=1` before launching `qw35_cli` or `qw35_bench`.
+If you want to override `gemm_f32_nt` dispatch, set `QW35_METAL_GEMM_NT=1` to force the older always-Metal path or `QW35_METAL_GEMM_NT=0` to force `Accelerate`.
 
 For chat-template benchmarking, add `--chat` and optionally `--system`.
 
@@ -211,5 +221,5 @@ Support status in plain terms:
 ### Backend Status
 
 - `ref`: current scalar/reference execution path for end-to-end runtime tests
-- `accelerate`: `Accelerate` GEMM parity path and availability checks are implemented; full CLI-level backend selection is not fully wired through the runtime yet
-- `metal`: thin Objective-C++ device detection bridge exists; GPU inference kernels are not implemented yet
+- `accelerate`: fully selectable from `qw35_cli` and `qw35_bench`; remains the CPU baseline on Apple Silicon
+- `metal`: second-phase hybrid backend; cached weight buffers plus reusable staging reduce per-call allocation churn, `gemm_f32_nt` auto-dispatches between Metal/MPS and `Accelerate`, and unsupported ops intentionally fall back to `Accelerate`

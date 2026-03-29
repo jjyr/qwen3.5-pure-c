@@ -49,16 +49,35 @@ static size_t qw35_model_rotary_dim(const qw35_model_t *model) {
     return rotary_dim;
 }
 
+static void qw35_model_profile_runtime(
+    const qw35_model_t *model,
+    qw35_profile_runtime_bucket_t bucket,
+    double start_time) {
+    if (model == NULL || model->backend.profile == NULL) {
+        return;
+    }
+    qw35_profile_add_runtime(model->backend.profile, bucket, qw35_profile_now_seconds() - start_time);
+}
+
 static void qw35_model_compute_logits(
     const qw35_model_t *model, const float *hidden, float *logits) {
-    model->backend.ops.gemv_f32(model->lm_head, hidden, logits, model->vocab_size, model->hidden_size);
+    double start_time = qw35_profile_now_seconds();
+
+    model->backend.ops.gemv_f32(
+        &model->backend,
+        model->lm_head,
+        hidden,
+        logits,
+        model->vocab_size,
+        model->hidden_size);
+    qw35_model_profile_runtime(model, QW35_PROFILE_RUNTIME_LM_HEAD, start_time);
 }
 
 static void qw35_model_silu_inplace(const qw35_backend_t *backend, float *x, size_t n) {
     size_t i;
 
     if (backend->ops.silu_f32 != NULL) {
-        backend->ops.silu_f32(x, x, n);
+        backend->ops.silu_f32(backend, x, x, n);
         return;
     }
     for (i = 0; i < n; ++i) {
@@ -112,8 +131,8 @@ static qw35_status_t qw35_model_mlp_forward_batch(
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
-    backend->ops.gemm_f32_nt(input, layer->gate_proj, gate_buf, count, layer->hidden_dim, layer->input_dim);
-    backend->ops.gemm_f32_nt(input, layer->up_proj, up_buf, count, layer->hidden_dim, layer->input_dim);
+    backend->ops.gemm_f32_nt(backend, input, layer->gate_proj, gate_buf, count, layer->hidden_dim, layer->input_dim);
+    backend->ops.gemm_f32_nt(backend, input, layer->up_proj, up_buf, count, layer->hidden_dim, layer->input_dim);
     qw35_model_silu_inplace(backend, gate_buf, count * layer->hidden_dim);
     {
         size_t i;
@@ -121,7 +140,7 @@ static qw35_status_t qw35_model_mlp_forward_batch(
             gate_buf[i] *= up_buf[i];
         }
     }
-    backend->ops.gemm_f32_nt(gate_buf, layer->down_proj, output, count, layer->output_dim, layer->hidden_dim);
+    backend->ops.gemm_f32_nt(backend, gate_buf, layer->down_proj, output, count, layer->output_dim, layer->hidden_dim);
     qw35_arena_reset(arena, mark);
     return QW35_OK;
 }
@@ -498,8 +517,10 @@ qw35_status_t qw35_model_forward(
 
     for (layer_index = 0; layer_index < model->config.num_hidden_layers; ++layer_index) {
         qw35_decoder_layer_t *layer = model->layers + layer_index;
+        double start_time = qw35_profile_now_seconds();
         for (token = 0; token < count; ++token) {
             if (model->backend.ops.rmsnorm_f32(
+                    &model->backend,
                     hidden + token * hidden_size,
                     layer->attn_norm_weight,
                     hidden_size,
@@ -508,6 +529,7 @@ qw35_status_t qw35_model_forward(
                 return QW35_ERR_INVALID_ARGUMENT;
             }
         }
+        qw35_model_profile_runtime(model, QW35_PROFILE_RUNTIME_LAYER_NORM, start_time);
 
         memset(work_buf, 0, count * hidden_size * sizeof(float));
         if (layer->type == QW35_LAYER_FULL_ATTENTION) {
@@ -540,6 +562,7 @@ qw35_status_t qw35_model_forward(
                 full.sin = rope_sin;
             }
 
+            start_time = qw35_profile_now_seconds();
             if (qw35_full_attention_forward_ex(
                     &model->backend,
                     &session->arena,
@@ -549,6 +572,7 @@ qw35_status_t qw35_model_forward(
                     work_buf) != QW35_OK) {
                 return QW35_ERR_INVALID_ARGUMENT;
             }
+            qw35_model_profile_runtime(model, QW35_PROFILE_RUNTIME_FULL_ATTENTION, start_time);
             rope_cos = NULL;
             rope_sin = NULL;
         } else if (layer->type == QW35_LAYER_LINEAR_ATTENTION) {
@@ -568,6 +592,7 @@ qw35_status_t qw35_model_forward(
                     linear.value_head_dim) != QW35_OK) {
                 return QW35_ERR_INVALID_ARGUMENT;
             }
+            start_time = qw35_profile_now_seconds();
             if (qw35_linear_attention_forward_ex(
                     &model->backend,
                     &session->arena,
@@ -577,6 +602,7 @@ qw35_status_t qw35_model_forward(
                     work_buf) != QW35_OK) {
                 return QW35_ERR_INVALID_ARGUMENT;
             }
+            qw35_model_profile_runtime(model, QW35_PROFILE_RUNTIME_LINEAR_ATTENTION, start_time);
         } else {
             return QW35_ERR_INVALID_ARGUMENT;
         }
@@ -585,8 +611,10 @@ qw35_status_t qw35_model_forward(
             hidden[token] += work_buf[token];
         }
 
+        start_time = qw35_profile_now_seconds();
         for (token = 0; token < count; ++token) {
             if (model->backend.ops.rmsnorm_f32(
+                    &model->backend,
                     hidden + token * hidden_size,
                     layer->mlp_norm_weight,
                     hidden_size,
@@ -595,6 +623,8 @@ qw35_status_t qw35_model_forward(
                 return QW35_ERR_INVALID_ARGUMENT;
             }
         }
+        qw35_model_profile_runtime(model, QW35_PROFILE_RUNTIME_LAYER_NORM, start_time);
+        start_time = qw35_profile_now_seconds();
         if (qw35_model_mlp_forward_batch(
                 &model->backend,
                 &session->arena,
@@ -604,13 +634,16 @@ qw35_status_t qw35_model_forward(
                 work_buf) != QW35_OK) {
             return QW35_ERR_INVALID_ARGUMENT;
         }
+        qw35_model_profile_runtime(model, QW35_PROFILE_RUNTIME_MLP, start_time);
         for (token = 0; token < count * hidden_size; ++token) {
             hidden[token] += work_buf[token];
         }
     }
 
     if (model->final_norm_weight != NULL) {
+        double start_time = qw35_profile_now_seconds();
         if (model->backend.ops.rmsnorm_f32(
+                &model->backend,
                 hidden + (count - 1U) * hidden_size,
                 model->final_norm_weight,
                 hidden_size,
@@ -618,6 +651,7 @@ qw35_status_t qw35_model_forward(
                 final_hidden) != QW35_OK) {
             return QW35_ERR_INVALID_ARGUMENT;
         }
+        qw35_model_profile_runtime(model, QW35_PROFILE_RUNTIME_LAYER_NORM, start_time);
     } else {
         memcpy(final_hidden, hidden + (count - 1U) * hidden_size, hidden_size * sizeof(float));
     }
@@ -634,6 +668,7 @@ void qw35_model_free(qw35_model_t *model) {
     if (model == NULL) {
         return;
     }
+    qw35_backend_destroy(&model->backend);
     if (model->pack.data != NULL) {
         qw35_pack_close(&model->pack);
     } else {
@@ -662,7 +697,13 @@ int qw35_model_decode_next(const qw35_model_t *model, int token_id) {
         normed = (float *)calloc(model->hidden_size, sizeof(float));
         if (normed == NULL ||
             model->backend.ops.rmsnorm_f32 == NULL ||
-            model->backend.ops.rmsnorm_f32(hidden, model->final_norm_weight, model->hidden_size, 1e-6f, normed) != QW35_OK) {
+            model->backend.ops.rmsnorm_f32(
+                &model->backend,
+                hidden,
+                model->final_norm_weight,
+                model->hidden_size,
+                1e-6f,
+                normed) != QW35_OK) {
             free(normed);
             return -1;
         }

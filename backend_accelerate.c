@@ -4,8 +4,28 @@
 #include <math.h>
 #include <string.h>
 
+static double qw35_backend_profile_start(const qw35_backend_t *backend) {
+    if (backend == NULL || backend->profile == NULL || !backend->profile->enabled) {
+        return 0.0;
+    }
+    return qw35_profile_now_seconds();
+}
+
+static void qw35_backend_profile_finish(
+    const qw35_backend_t *backend,
+    qw35_profile_backend_bucket_t bucket,
+    double start_time) {
+    if (backend == NULL || backend->profile == NULL || !backend->profile->enabled || start_time == 0.0) {
+        return;
+    }
+    qw35_profile_add_backend(backend->profile, bucket, qw35_profile_now_seconds() - start_time);
+}
+
 static void qw35_accelerate_gemm_f32(
+    const qw35_backend_t *backend,
     const float *a, const float *b, float *c, size_t m, size_t n, size_t k) {
+    double start_time = qw35_backend_profile_start(backend);
+    (void)backend;
     cblas_sgemm(
         CblasRowMajor,
         CblasNoTrans,
@@ -21,10 +41,14 @@ static void qw35_accelerate_gemm_f32(
         0.0f,
         c,
         (int)n);
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_GEMM, start_time);
 }
 
 static void qw35_accelerate_gemm_f32_nt(
+    const qw35_backend_t *backend,
     const float *a, const float *b, float *c, size_t m, size_t n, size_t k) {
+    double start_time = qw35_backend_profile_start(backend);
+    (void)backend;
     cblas_sgemm(
         CblasRowMajor,
         CblasNoTrans,
@@ -40,10 +64,14 @@ static void qw35_accelerate_gemm_f32_nt(
         0.0f,
         c,
         (int)n);
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_GEMM_NT, start_time);
 }
 
 static void qw35_accelerate_gemv_f32(
+    const qw35_backend_t *backend,
     const float *a, const float *x, float *y, size_t m, size_t k) {
+    double start_time = qw35_backend_profile_start(backend);
+    (void)backend;
     cblas_sgemv(
         CblasRowMajor,
         CblasNoTrans,
@@ -57,31 +85,115 @@ static void qw35_accelerate_gemv_f32(
         0.0f,
         y,
         1);
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_GEMV, start_time);
 }
 
-static float qw35_accelerate_dot_f32(const float *x, const float *y, size_t n) {
+static void qw35_accelerate_gemv_f32_transpose(
+    const qw35_backend_t *backend,
+    const float *a,
+    const float *x,
+    float *y,
+    size_t m,
+    size_t n) {
+    double start_time = qw35_backend_profile_start(backend);
+    (void)backend;
+    cblas_sgemv(
+        CblasRowMajor,
+        CblasTrans,
+        (int)m,
+        (int)n,
+        1.0f,
+        a,
+        (int)n,
+        x,
+        1,
+        0.0f,
+        y,
+        1);
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_GEMV_T, start_time);
+}
+
+static float qw35_accelerate_dot_f32(
+    const qw35_backend_t *backend,
+    const float *x,
+    const float *y,
+    size_t n) {
     float out = 0.0f;
+    double start_time = qw35_backend_profile_start(backend);
+    (void)backend;
 
     vDSP_dotpr(x, 1, y, 1, &out, (vDSP_Length)n);
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_DOT, start_time);
     return out;
 }
 
-static void qw35_accelerate_axpy_f32(float alpha, const float *x, float *y, size_t n) {
+static void qw35_accelerate_axpy_f32(
+    const qw35_backend_t *backend,
+    float alpha,
+    const float *x,
+    float *y,
+    size_t n) {
+    double start_time = qw35_backend_profile_start(backend);
+    (void)backend;
     vDSP_vsma(x, 1, &alpha, y, 1, y, 1, (vDSP_Length)n);
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_AXPY, start_time);
 }
 
-static void qw35_accelerate_mul_f32(const float *x, const float *y, float *out, size_t n) {
+static void qw35_accelerate_mul_f32(
+    const qw35_backend_t *backend,
+    const float *x,
+    const float *y,
+    float *out,
+    size_t n) {
+    double start_time = qw35_backend_profile_start(backend);
+    (void)backend;
     vDSP_vmul(x, 1, y, 1, out, 1, (vDSP_Length)n);
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_MUL, start_time);
 }
 
-static void qw35_accelerate_scale_f32(const float *x, float alpha, float *out, size_t n) {
+static void qw35_accelerate_scale_f32(
+    const qw35_backend_t *backend,
+    const float *x,
+    float alpha,
+    float *out,
+    size_t n) {
+    double start_time = qw35_backend_profile_start(backend);
+    (void)backend;
     vDSP_vsmul(x, 1, &alpha, out, 1, (vDSP_Length)n);
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_SCALE, start_time);
+}
+
+static void qw35_accelerate_ger_f32(
+    const qw35_backend_t *backend,
+    float alpha,
+    const float *x,
+    const float *y,
+    float *a,
+    size_t m,
+    size_t n) {
+    double start_time = qw35_backend_profile_start(backend);
+    (void)backend;
+    cblas_sger(
+        CblasRowMajor,
+        (int)m,
+        (int)n,
+        alpha,
+        x,
+        1,
+        y,
+        1,
+        a,
+        (int)n);
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_GER, start_time);
 }
 
 static qw35_status_t qw35_accelerate_rmsnorm_f32(
+    const qw35_backend_t *backend,
     const float *x, const float *weight, size_t n, float eps, float *out) {
     float mean = 0.0f;
     float inv_rms;
+    double start_time = qw35_backend_profile_start(backend);
+    (void)backend;
 
     if (x == NULL || weight == NULL || out == NULL || n == 0U) {
         return QW35_ERR_INVALID_ARGUMENT;
@@ -92,23 +204,36 @@ static qw35_status_t qw35_accelerate_rmsnorm_f32(
     inv_rms = 1.0f / sqrtf(mean + eps);
     vDSP_vsmul(x, 1, &inv_rms, out, 1, (vDSP_Length)n);
     vDSP_vma(out, 1, weight, 1, out, 1, out, 1, (vDSP_Length)n);
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_RMSNORM, start_time);
     return QW35_OK;
 }
 
-static void qw35_accelerate_silu_f32(const float *x, float *out, size_t n) {
+static void qw35_accelerate_silu_f32(
+    const qw35_backend_t *backend,
+    const float *x,
+    float *out,
+    size_t n) {
     size_t i;
+    double start_time = qw35_backend_profile_start(backend);
+    (void)backend;
 
     for (i = 0; i < n; ++i) {
         out[i] = x[i] / (1.0f + expf(-x[i]));
     }
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_SILU, start_time);
 }
 
-static void qw35_accelerate_softmax_f32(const float *x, float *out, size_t n) {
+static void qw35_accelerate_softmax_f32(
+    const qw35_backend_t *backend,
+    const float *x,
+    float *out,
+    size_t n) {
     float max_value;
     float sum = 0.0f;
     float scale;
     size_t i;
     int count_i;
+    double start_time = qw35_backend_profile_start(backend);
 
     if (n == 0U) {
         return;
@@ -131,6 +256,7 @@ static void qw35_accelerate_softmax_f32(const float *x, float *out, size_t n) {
         for (i = 0; i < n; ++i) {
             out[i] *= scale;
         }
+        qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_SOFTMAX, start_time);
         return;
     }
 
@@ -156,10 +282,13 @@ static void qw35_accelerate_softmax_f32(const float *x, float *out, size_t n) {
             out[i] = 0.0f;
         }
     }
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_SOFTMAX, start_time);
 }
 
 static void qw35_accelerate_gemm_f16_f32accum(
+    const qw35_backend_t *backend,
     const void *a, const void *b, float *c, size_t m, size_t n, size_t k) {
+    (void)backend;
     (void)a;
     (void)b;
     (void)c;
@@ -180,8 +309,10 @@ void qw35_backend_init_accelerate(qw35_backend_t *backend) {
     backend->ops.mul_f32 = qw35_accelerate_mul_f32;
     backend->ops.scale_f32 = qw35_accelerate_scale_f32;
     backend->ops.gemv_f32 = qw35_accelerate_gemv_f32;
+    backend->ops.gemv_f32_transpose = qw35_accelerate_gemv_f32_transpose;
     backend->ops.gemm_f32 = qw35_accelerate_gemm_f32;
     backend->ops.gemm_f32_nt = qw35_accelerate_gemm_f32_nt;
+    backend->ops.ger_f32 = qw35_accelerate_ger_f32;
     backend->ops.gemm_f16_f32accum = qw35_accelerate_gemm_f16_f32accum;
     backend->ops.rmsnorm_f32 = qw35_accelerate_rmsnorm_f32;
     backend->ops.silu_f32 = qw35_accelerate_silu_f32;
@@ -223,8 +354,8 @@ qw35_status_t qw35_backend_parity_check(void) {
 
     qw35_backend_init_ref(&ref_backend);
     qw35_backend_init_accelerate(&acc_backend);
-    ref_backend.ops.gemm_f32(a, b, ref_out, 2, 2, 3);
-    acc_backend.ops.gemm_f32(a, b, acc_out, 2, 2, 3);
+    ref_backend.ops.gemm_f32(&ref_backend, a, b, ref_out, 2, 2, 3);
+    acc_backend.ops.gemm_f32(&acc_backend, a, b, acc_out, 2, 2, 3);
 
     for (i = 0; i < 4; ++i) {
         if (fabsf(ref_out[i] - acc_out[i]) > 1e-5f) {
@@ -232,42 +363,44 @@ qw35_status_t qw35_backend_parity_check(void) {
         }
     }
 
-    ref_backend.ops.gemv_f32(a, x, ref_vec, 2, 3);
-    acc_backend.ops.gemv_f32(a, x, acc_vec, 2, 3);
+    ref_backend.ops.gemv_f32(&ref_backend, a, x, ref_vec, 2, 3);
+    acc_backend.ops.gemv_f32(&acc_backend, a, x, acc_vec, 2, 3);
     for (i = 0; i < 2; ++i) {
         if (fabsf(ref_vec[i] - acc_vec[i]) > 1e-5f) {
             return QW35_ERR_INVALID_ARGUMENT;
         }
     }
 
-    ref_backend.ops.gemm_f32_nt(a, w, ref_nt, 3, 2, 2);
-    acc_backend.ops.gemm_f32_nt(a, w, acc_nt, 3, 2, 2);
+    ref_backend.ops.gemm_f32_nt(&ref_backend, a, w, ref_nt, 3, 2, 2);
+    acc_backend.ops.gemm_f32_nt(&acc_backend, a, w, acc_nt, 3, 2, 2);
     for (i = 0; i < 6; ++i) {
         if (fabsf(ref_nt[i] - acc_nt[i]) > 1e-5f) {
             return QW35_ERR_INVALID_ARGUMENT;
         }
     }
 
-    if (fabsf(ref_backend.ops.dot_f32(dot_x, dot_y, 3) - acc_backend.ops.dot_f32(dot_x, dot_y, 3)) > 1e-5f) {
+    if (fabsf(
+            ref_backend.ops.dot_f32(&ref_backend, dot_x, dot_y, 3) -
+            acc_backend.ops.dot_f32(&acc_backend, dot_x, dot_y, 3)) > 1e-5f) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
-    ref_backend.ops.axpy_f32(0.5f, dot_x, ref_axpy, 3);
-    acc_backend.ops.axpy_f32(0.5f, dot_x, acc_axpy, 3);
+    ref_backend.ops.axpy_f32(&ref_backend, 0.5f, dot_x, ref_axpy, 3);
+    acc_backend.ops.axpy_f32(&acc_backend, 0.5f, dot_x, acc_axpy, 3);
     for (i = 0; i < 3; ++i) {
         if (fabsf(ref_axpy[i] - acc_axpy[i]) > 1e-5f) {
             return QW35_ERR_INVALID_ARGUMENT;
         }
     }
 
-    ref_backend.ops.mul_f32(dot_x, dot_y, ref_mul, 3);
-    acc_backend.ops.mul_f32(dot_x, dot_y, acc_mul, 3);
-    ref_backend.ops.scale_f32(dot_x, 0.5f, ref_scale, 3);
-    acc_backend.ops.scale_f32(dot_x, 0.5f, acc_scale, 3);
-    ref_backend.ops.rmsnorm_f32(dot_x, weight, 3, 1e-6f, ref_norm);
-    acc_backend.ops.rmsnorm_f32(dot_x, weight, 3, 1e-6f, acc_norm);
-    ref_backend.ops.softmax_f32(logits, ref_softmax, 3);
-    acc_backend.ops.softmax_f32(logits, acc_softmax, 3);
+    ref_backend.ops.mul_f32(&ref_backend, dot_x, dot_y, ref_mul, 3);
+    acc_backend.ops.mul_f32(&acc_backend, dot_x, dot_y, acc_mul, 3);
+    ref_backend.ops.scale_f32(&ref_backend, dot_x, 0.5f, ref_scale, 3);
+    acc_backend.ops.scale_f32(&acc_backend, dot_x, 0.5f, acc_scale, 3);
+    ref_backend.ops.rmsnorm_f32(&ref_backend, dot_x, weight, 3, 1e-6f, ref_norm);
+    acc_backend.ops.rmsnorm_f32(&acc_backend, dot_x, weight, 3, 1e-6f, acc_norm);
+    ref_backend.ops.softmax_f32(&ref_backend, logits, ref_softmax, 3);
+    acc_backend.ops.softmax_f32(&acc_backend, logits, acc_softmax, 3);
     for (i = 0; i < 3; ++i) {
         if (fabsf(ref_mul[i] - acc_mul[i]) > 1e-5f ||
             fabsf(ref_scale[i] - acc_scale[i]) > 1e-5f ||
