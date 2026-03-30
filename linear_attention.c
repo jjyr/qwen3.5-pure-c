@@ -189,13 +189,13 @@ qw35_status_t qw35_linear_attention_forward_ex(
     if (qw35_arena_reserve(arena, required, 64U) != QW35_OK) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
-    proj_qkvz = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * proj_qkvz_rows, sizeof(float), 64U);
-    proj_ba = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * proj_ba_rows, sizeof(float), 64U);
-    mixed_qkv_in = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * conv_dim, sizeof(float), 64U);
-    mixed_qkv_out = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * conv_dim, sizeof(float), 64U);
-    core = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * value_dim, sizeof(float), 64U);
-    kv_mem = (float *)qw35_arena_alloc_zero(arena, layer->value_head_dim, sizeof(float), 64U);
-    delta = (float *)qw35_arena_alloc_zero(arena, layer->value_head_dim, sizeof(float), 64U);
+    proj_qkvz = (float *)qw35_arena_alloc_uninit(arena, layer->seq_len * proj_qkvz_rows, sizeof(float), 64U);
+    proj_ba = (float *)qw35_arena_alloc_uninit(arena, layer->seq_len * proj_ba_rows, sizeof(float), 64U);
+    mixed_qkv_in = (float *)qw35_arena_alloc_uninit(arena, layer->seq_len * conv_dim, sizeof(float), 64U);
+    mixed_qkv_out = (float *)qw35_arena_alloc_uninit(arena, layer->seq_len * conv_dim, sizeof(float), 64U);
+    core = (float *)qw35_arena_alloc_uninit(arena, layer->seq_len * value_dim, sizeof(float), 64U);
+    kv_mem = (float *)qw35_arena_alloc_uninit(arena, layer->value_head_dim, sizeof(float), 64U);
+    delta = (float *)qw35_arena_alloc_uninit(arena, layer->value_head_dim, sizeof(float), 64U);
     if (proj_qkvz == NULL || proj_ba == NULL || mixed_qkv_in == NULL || mixed_qkv_out == NULL ||
         core == NULL || kv_mem == NULL || delta == NULL) {
         qw35_arena_reset(arena, mark);
@@ -265,10 +265,6 @@ qw35_status_t qw35_linear_attention_forward_ex(
         const float *ba = proj_ba + token * proj_ba_rows;
         float *out_token = output + token * layer->hidden_size;
         float *core_token = core + token * value_dim;
-        memset(core_token, 0, value_dim * sizeof(float));
-        memset(kv_mem, 0, layer->value_head_dim * sizeof(float));
-        memset(delta, 0, layer->value_head_dim * sizeof(float));
-
         for (h = 0; h < layer->num_value_heads; ++h) {
             float *state = cache->recurrent_state + h * layer->key_head_dim * layer->value_head_dim;
             float *query = (float *)(mixed + h * layer->key_head_dim);
@@ -305,9 +301,6 @@ qw35_status_t qw35_linear_attention_forward_ex(
                     }
                 }
             }
-
-            memset(kv_mem, 0, layer->value_head_dim * sizeof(float));
-            memset(delta, 0, layer->value_head_dim * sizeof(float));
             qw35_linear_state_readout_transpose(
                 backend,
                 state,

@@ -42,6 +42,9 @@ int main(void) {
     float metal_y[3] = {1.0f, 1.0f, 1.0f};
     float ref_mul[3] = {0};
     float acc_mul[3] = {0};
+    float ref_add[3] = {0};
+    float acc_add[3] = {0};
+    float metal_add[3] = {0};
     float ref_scale[3] = {0};
     float acc_scale[3] = {0};
     float ref_gemv_t[2] = {0};
@@ -213,6 +216,8 @@ int main(void) {
 
     ref.ops.mul_f32(&ref, a, b, ref_mul, 3);
     acc.ops.mul_f32(&acc, a, b, acc_mul, 3);
+    ref.ops.add_f32(&ref, a, b, ref_add, 3);
+    acc.ops.add_f32(&acc, a, b, acc_add, 3);
     ref.ops.scale_f32(&ref, a, 0.5f, ref_scale, 3);
     acc.ops.scale_f32(&acc, a, 0.5f, acc_scale, 3);
     ref.ops.gemv_f32_transpose(&ref, gemv_t_matrix, gemv_t_x, ref_gemv_t, 3, 2);
@@ -228,6 +233,12 @@ int main(void) {
     assert(nearly_equal(ref_mul[0], acc_mul[0]));
     assert(nearly_equal(ref_mul[1], acc_mul[1]));
     assert(nearly_equal(ref_mul[2], acc_mul[2]));
+    assert(nearly_equal(ref_add[0], 5.0f));
+    assert(nearly_equal(ref_add[1], 7.0f));
+    assert(nearly_equal(ref_add[2], 9.0f));
+    assert(nearly_equal(acc_add[0], ref_add[0]));
+    assert(nearly_equal(acc_add[1], ref_add[1]));
+    assert(nearly_equal(acc_add[2], ref_add[2]));
     assert(nearly_equal(ref_scale[0], acc_scale[0]));
     assert(nearly_equal(ref_scale[1], acc_scale[1]));
     assert(nearly_equal(ref_scale[2], acc_scale[2]));
@@ -254,6 +265,10 @@ int main(void) {
     assert(nearly_equal(ref_softmax[1], acc_softmax[1]));
     assert(nearly_equal(ref_softmax[2], acc_softmax[2]));
     if (qw35_backend_metal_available()) {
+        metal.ops.add_f32(&metal, a, b, metal_add, 3);
+        assert(nearly_equal(metal_add[0], ref_add[0]));
+        assert(nearly_equal(metal_add[1], ref_add[1]));
+        assert(nearly_equal(metal_add[2], ref_add[2]));
         memset(metal_mlp_batch, 0, sizeof(metal_mlp_batch));
         memset(&metal_profile, 0, sizeof(metal_profile));
         qw35_profile_set_enabled(&metal_profile, 1);

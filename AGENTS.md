@@ -16,8 +16,8 @@ make test
 
 ## Development
 
+* Use English in all documents and code comments.
 * Do not test Makefile, config file changes.
-* When start an optimization, use benchmark to ensure it is working.
 
 ## Benchmark
 

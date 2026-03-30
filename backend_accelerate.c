@@ -192,6 +192,18 @@ static void qw35_accelerate_axpy_f16bf16_f32(
     qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_AXPY, start_time);
 }
 
+static void qw35_accelerate_add_f32(
+    const qw35_backend_t *backend,
+    const float *x,
+    const float *y,
+    float *out,
+    size_t n) {
+    double start_time = qw35_backend_profile_start(backend);
+    (void)backend;
+    vDSP_vadd(x, 1, y, 1, out, 1, (vDSP_Length)n);
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_ADD, start_time);
+}
+
 static void qw35_accelerate_mul_f32(
     const qw35_backend_t *backend,
     const float *x,
@@ -361,6 +373,7 @@ void qw35_backend_init_accelerate(qw35_backend_t *backend) {
     backend->ops.dot_f16bf16_f32 = qw35_accelerate_dot_f16bf16_f32;
     backend->ops.axpy_f32 = qw35_accelerate_axpy_f32;
     backend->ops.axpy_f16bf16_f32 = qw35_accelerate_axpy_f16bf16_f32;
+    backend->ops.add_f32 = qw35_accelerate_add_f32;
     backend->ops.mul_f32 = qw35_accelerate_mul_f32;
     backend->ops.scale_f32 = qw35_accelerate_scale_f32;
     backend->ops.gemv_f32 = qw35_accelerate_gemv_f32;
@@ -395,6 +408,8 @@ qw35_status_t qw35_backend_parity_check(void) {
     float acc_nt[6] = {0};
     float ref_axpy[3] = {1, 1, 1};
     float acc_axpy[3] = {1, 1, 1};
+    float ref_add[3] = {0};
+    float acc_add[3] = {0};
     float ref_mul[3] = {0};
     float acc_mul[3] = {0};
     float ref_scale[3] = {0};
@@ -448,6 +463,8 @@ qw35_status_t qw35_backend_parity_check(void) {
         }
     }
 
+    ref_backend.ops.add_f32(&ref_backend, dot_x, dot_y, ref_add, 3);
+    acc_backend.ops.add_f32(&acc_backend, dot_x, dot_y, acc_add, 3);
     ref_backend.ops.mul_f32(&ref_backend, dot_x, dot_y, ref_mul, 3);
     acc_backend.ops.mul_f32(&acc_backend, dot_x, dot_y, acc_mul, 3);
     ref_backend.ops.scale_f32(&ref_backend, dot_x, 0.5f, ref_scale, 3);
@@ -457,7 +474,8 @@ qw35_status_t qw35_backend_parity_check(void) {
     ref_backend.ops.softmax_f32(&ref_backend, logits, ref_softmax, 3);
     acc_backend.ops.softmax_f32(&acc_backend, logits, acc_softmax, 3);
     for (i = 0; i < 3; ++i) {
-        if (fabsf(ref_mul[i] - acc_mul[i]) > 1e-5f ||
+        if (fabsf(ref_add[i] - acc_add[i]) > 1e-5f ||
+            fabsf(ref_mul[i] - acc_mul[i]) > 1e-5f ||
             fabsf(ref_scale[i] - acc_scale[i]) > 1e-5f ||
             fabsf(ref_norm[i] - acc_norm[i]) > 1e-5f ||
             fabsf(ref_softmax[i] - acc_softmax[i]) > 1e-5f) {

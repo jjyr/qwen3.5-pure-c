@@ -113,6 +113,21 @@ static void qw35_ref_axpy_f32(
     qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_AXPY, start_time);
 }
 
+static void qw35_ref_add_f32(
+    const qw35_backend_t *backend,
+    const float *x,
+    const float *y,
+    float *out,
+    size_t n) {
+    size_t i;
+    double start_time = qw35_backend_profile_start(backend);
+
+    for (i = 0; i < n; ++i) {
+        out[i] = x[i] + y[i];
+    }
+    qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_ADD, start_time);
+}
+
 static void qw35_ref_mul_f32(
     const qw35_backend_t *backend,
     const float *x,
@@ -340,6 +355,7 @@ void qw35_backend_init_ref(qw35_backend_t *backend) {
     backend->ops.dot_f16bf16_f32 = qw35_ref_backend_dot_f16bf16_f32;
     backend->ops.axpy_f32 = qw35_ref_axpy_f32;
     backend->ops.axpy_f16bf16_f32 = qw35_ref_axpy_f16bf16_f32;
+    backend->ops.add_f32 = qw35_ref_add_f32;
     backend->ops.mul_f32 = qw35_ref_mul_f32;
     backend->ops.scale_f32 = qw35_ref_scale_f32;
     backend->ops.gemv_f32 = qw35_ref_gemv_f32;

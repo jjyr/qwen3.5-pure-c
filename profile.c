@@ -14,6 +14,7 @@ static const char *const QW35_PROFILE_RUNTIME_NAMES[QW35_PROFILE_RUNTIME_COUNT] 
 static const char *const QW35_PROFILE_BACKEND_NAMES[QW35_PROFILE_BACKEND_COUNT] = {
     "dot",
     "axpy",
+    "add",
     "mul",
     "scale",
     "gemv",

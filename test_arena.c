@@ -12,8 +12,13 @@ int main(void) {
     void *third;
     size_t mark;
     char *message;
+    unsigned char *bytes;
+    unsigned char *dirty;
+    size_t i;
 
-    assert(qw35_arena_reserve(&arena, 256U, 64U) == QW35_OK);
+    if (qw35_arena_reserve(&arena, 256U, 64U) != QW35_OK) {
+        return 1;
+    }
     first = qw35_arena_alloc(&arena, 24U, 16U);
     second = qw35_arena_alloc(&arena, 32U, 64U);
     assert(first != NULL);
@@ -34,7 +39,26 @@ int main(void) {
     assert(strcmp(message, "world") == 0);
 
     mark = qw35_arena_mark(&arena);
-    assert(qw35_arena_reserve(&arena, mark + 1600U, 64U) == QW35_OK);
+    bytes = (unsigned char *)qw35_arena_alloc_uninit(&arena, 32U, sizeof(unsigned char), 16U);
+    assert(bytes != NULL);
+    for (i = 0; i < 32U; ++i) {
+        bytes[i] = (unsigned char)(0x40U + i);
+    }
+    qw35_arena_reset(&arena, mark);
+    dirty = (unsigned char *)qw35_arena_alloc_uninit(&arena, 32U, sizeof(unsigned char), 16U);
+    if (dirty != bytes) {
+        return 1;
+    }
+    for (i = 0; i < 32U; ++i) {
+        if (dirty[i] != (unsigned char)(0x40U + i)) {
+            return 1;
+        }
+    }
+
+    mark = qw35_arena_mark(&arena);
+    if (qw35_arena_reserve(&arena, mark + 1600U, 64U) != QW35_OK) {
+        return 1;
+    }
     base_before = arena.base;
     first = qw35_arena_alloc(&arena, 768U, 64U);
     second = qw35_arena_alloc(&arena, 512U, 64U);
@@ -42,7 +66,9 @@ int main(void) {
     assert(first != NULL);
     assert(second != NULL);
     assert(third != NULL);
-    assert(arena.base == base_before);
+    if (arena.base != base_before) {
+        return 1;
+    }
     memset(first, 0x11, 768U);
     memset(second, 0x22, 512U);
     memset(third, 0x33, 192U);

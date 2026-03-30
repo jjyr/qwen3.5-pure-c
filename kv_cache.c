@@ -351,6 +351,28 @@ qw35_status_t qw35_kv_cache_copy_key_head_f32(
     return QW35_OK;
 }
 
+qw35_status_t qw35_kv_cache_copy_key_head_block_f32(
+    const qw35_kv_cache_t *cache,
+    size_t head_index,
+    float *out) {
+    size_t position;
+
+    if (cache == NULL || out == NULL || head_index >= cache->num_key_value_heads) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    for (position = 0; position < cache->length; ++position) {
+        if (qw35_kv_cache_copy_key_head_f32(
+                cache,
+                position,
+                head_index,
+                out + position * cache->head_dim) != QW35_OK) {
+            return QW35_ERR_INVALID_ARGUMENT;
+        }
+    }
+    return QW35_OK;
+}
+
 qw35_status_t qw35_kv_cache_copy_value_head_f32(
     const qw35_kv_cache_t *cache,
     size_t position,
@@ -369,6 +391,28 @@ qw35_status_t qw35_kv_cache_copy_value_head_f32(
         cache->value_dtype,
         out,
         cache->head_dim);
+    return QW35_OK;
+}
+
+qw35_status_t qw35_kv_cache_copy_value_head_block_f32(
+    const qw35_kv_cache_t *cache,
+    size_t head_index,
+    float *out) {
+    size_t position;
+
+    if (cache == NULL || out == NULL || head_index >= cache->num_key_value_heads) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    for (position = 0; position < cache->length; ++position) {
+        if (qw35_kv_cache_copy_value_head_f32(
+                cache,
+                position,
+                head_index,
+                out + position * cache->head_dim) != QW35_OK) {
+            return QW35_ERR_INVALID_ARGUMENT;
+        }
+    }
     return QW35_OK;
 }
 

@@ -61,9 +61,17 @@ qw35_status_t qw35_kv_cache_copy_key_head_f32(
     size_t position,
     size_t head_index,
     float *out);
+qw35_status_t qw35_kv_cache_copy_key_head_block_f32(
+    const qw35_kv_cache_t *cache,
+    size_t head_index,
+    float *out);
 qw35_status_t qw35_kv_cache_copy_value_head_f32(
     const qw35_kv_cache_t *cache,
     size_t position,
+    size_t head_index,
+    float *out);
+qw35_status_t qw35_kv_cache_copy_value_head_block_f32(
+    const qw35_kv_cache_t *cache,
     size_t head_index,
     float *out);
 size_t qw35_kv_cache_dtype_size(qw35_kv_cache_dtype_t dtype);

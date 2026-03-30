@@ -38,6 +38,7 @@ typedef struct qw35_backend_vtable_s {
         qw35_kv_cache_dtype_t x_dtype,
         float *y,
         size_t n);
+    void (*add_f32)(const qw35_backend_t *backend, const float *x, const float *y, float *out, size_t n);
     void (*mul_f32)(const qw35_backend_t *backend, const float *x, const float *y, float *out, size_t n);
     void (*scale_f32)(const qw35_backend_t *backend, const float *x, float alpha, float *out, size_t n);
     void (*gemv_f32)(const qw35_backend_t *backend, const float *a, const float *x, float *y, size_t m, size_t k);

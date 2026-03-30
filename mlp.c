@@ -43,8 +43,8 @@ qw35_status_t qw35_mlp_forward_ex(
             64U) != QW35_OK) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
-    gate_buf = (float *)qw35_arena_alloc_zero(arena, layer->hidden_dim, sizeof(float), 64U);
-    up_buf = (float *)qw35_arena_alloc_zero(arena, layer->hidden_dim, sizeof(float), 64U);
+    gate_buf = (float *)qw35_arena_alloc_uninit(arena, layer->hidden_dim, sizeof(float), 64U);
+    up_buf = (float *)qw35_arena_alloc_uninit(arena, layer->hidden_dim, sizeof(float), 64U);
     if (gate_buf == NULL || up_buf == NULL) {
         qw35_arena_reset(arena, mark);
         return QW35_ERR_INVALID_ARGUMENT;
@@ -119,8 +119,8 @@ qw35_status_t qw35_mlp_forward_batch_ex(
             64U) != QW35_OK) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
-    gate_buf = (float *)qw35_arena_alloc_zero(arena, count * layer->hidden_dim, sizeof(float), 64U);
-    up_buf = (float *)qw35_arena_alloc_zero(arena, count * layer->hidden_dim, sizeof(float), 64U);
+    gate_buf = (float *)qw35_arena_alloc_uninit(arena, count * layer->hidden_dim, sizeof(float), 64U);
+    up_buf = (float *)qw35_arena_alloc_uninit(arena, count * layer->hidden_dim, sizeof(float), 64U);
     if (gate_buf == NULL || up_buf == NULL) {
         qw35_arena_reset(arena, mark);
         return QW35_ERR_INVALID_ARGUMENT;

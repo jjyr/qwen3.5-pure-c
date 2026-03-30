@@ -59,6 +59,26 @@ static void qw35_model_profile_runtime(
     qw35_profile_add_runtime(model->backend.profile, bucket, qw35_profile_now_seconds() - start_time);
 }
 
+static void qw35_model_add_inplace(
+    const qw35_model_t *model,
+    float *dst,
+    const float *src,
+    size_t count) {
+    size_t i;
+
+    if (model != NULL && model->backend.ops.axpy_f32 != NULL) {
+        model->backend.ops.axpy_f32(&model->backend, 1.0f, src, dst, count);
+        return;
+    }
+    if (model != NULL && model->backend.ops.add_f32 != NULL) {
+        model->backend.ops.add_f32(&model->backend, dst, src, dst, count);
+        return;
+    }
+    for (i = 0; i < count; ++i) {
+        dst[i] += src[i];
+    }
+}
+
 static void qw35_model_compute_logits(
     const qw35_model_t *model, const float *hidden, float *logits) {
     double start_time = qw35_profile_now_seconds();
@@ -425,10 +445,10 @@ qw35_status_t qw35_model_forward(
             64U) != QW35_OK) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
-    hidden = (float *)qw35_arena_alloc_zero(&session->arena, count * hidden_size, sizeof(float), 64U);
-    norm_buf = (float *)qw35_arena_alloc_zero(&session->arena, count * hidden_size, sizeof(float), 64U);
-    work_buf = (float *)qw35_arena_alloc_zero(&session->arena, count * hidden_size, sizeof(float), 64U);
-    final_hidden = (float *)qw35_arena_alloc_zero(&session->arena, hidden_size, sizeof(float), 64U);
+    hidden = (float *)qw35_arena_alloc_uninit(&session->arena, count * hidden_size, sizeof(float), 64U);
+    norm_buf = (float *)qw35_arena_alloc_uninit(&session->arena, count * hidden_size, sizeof(float), 64U);
+    work_buf = (float *)qw35_arena_alloc_uninit(&session->arena, count * hidden_size, sizeof(float), 64U);
+    final_hidden = (float *)qw35_arena_alloc_uninit(&session->arena, hidden_size, sizeof(float), 64U);
     if (hidden == NULL || norm_buf == NULL || work_buf == NULL || final_hidden == NULL) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
@@ -459,7 +479,6 @@ qw35_status_t qw35_model_forward(
         }
         qw35_model_profile_runtime(model, QW35_PROFILE_RUNTIME_LAYER_NORM, start_time);
 
-        memset(work_buf, 0, count * hidden_size * sizeof(float));
         if (layer->type == QW35_LAYER_FULL_ATTENTION) {
             qw35_full_attention_layer_t full = layer->full_attention;
 
@@ -476,8 +495,8 @@ qw35_status_t qw35_model_forward(
             }
 
             if (full.rotary_dim > 0U) {
-                rope_cos = (float *)qw35_arena_alloc_zero(&session->arena, count * full.rotary_dim, sizeof(float), 64U);
-                rope_sin = (float *)qw35_arena_alloc_zero(&session->arena, count * full.rotary_dim, sizeof(float), 64U);
+                rope_cos = (float *)qw35_arena_alloc_uninit(&session->arena, count * full.rotary_dim, sizeof(float), 64U);
+                rope_sin = (float *)qw35_arena_alloc_uninit(&session->arena, count * full.rotary_dim, sizeof(float), 64U);
                 if (rope_cos == NULL || rope_sin == NULL) {
                     return QW35_ERR_INVALID_ARGUMENT;
                 }
@@ -537,9 +556,7 @@ qw35_status_t qw35_model_forward(
             return QW35_ERR_INVALID_ARGUMENT;
         }
 
-        for (token = 0; token < count * hidden_size; ++token) {
-            hidden[token] += work_buf[token];
-        }
+        qw35_model_add_inplace(model, hidden, work_buf, count * hidden_size);
 
         start_time = qw35_profile_now_seconds();
         for (token = 0; token < count; ++token) {
@@ -565,9 +582,7 @@ qw35_status_t qw35_model_forward(
             return QW35_ERR_INVALID_ARGUMENT;
         }
         qw35_model_profile_runtime(model, QW35_PROFILE_RUNTIME_MLP, start_time);
-        for (token = 0; token < count * hidden_size; ++token) {
-            hidden[token] += work_buf[token];
-        }
+        qw35_model_add_inplace(model, hidden, work_buf, count * hidden_size);
     }
 
     if (model->final_norm_weight != NULL) {

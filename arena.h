@@ -26,6 +26,7 @@ typedef struct qw35_arena_s {
  */
 qw35_status_t qw35_arena_reserve(qw35_arena_t *arena, size_t required, size_t align);
 void *qw35_arena_alloc(qw35_arena_t *arena, size_t size, size_t align);
+void *qw35_arena_alloc_uninit(qw35_arena_t *arena, size_t count, size_t elem_size, size_t align);
 void *qw35_arena_alloc_zero(qw35_arena_t *arena, size_t count, size_t elem_size, size_t align);
 size_t qw35_arena_mark(const qw35_arena_t *arena);
 void qw35_arena_reset(qw35_arena_t *arena, size_t mark);

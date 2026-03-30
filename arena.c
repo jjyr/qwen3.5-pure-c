@@ -82,16 +82,23 @@ void *qw35_arena_alloc(qw35_arena_t *arena, size_t size, size_t align) {
     return result;
 }
 
+void *qw35_arena_alloc_uninit(qw35_arena_t *arena, size_t count, size_t elem_size, size_t align) {
+    size_t total_size;
+
+    if (count == 0U || elem_size == 0U || count > SIZE_MAX / elem_size) {
+        return NULL;
+    }
+    total_size = count * elem_size;
+    return qw35_arena_alloc(arena, total_size, align);
+}
+
 void *qw35_arena_alloc_zero(qw35_arena_t *arena, size_t count, size_t elem_size, size_t align) {
     size_t total_size;
     void *result;
 
-    if (count == 0U || elem_size == 0U) {
-        return NULL;
-    }
-    total_size = count * elem_size;
-    result = qw35_arena_alloc(arena, total_size, align);
+    result = qw35_arena_alloc_uninit(arena, count, elem_size, align);
     if (result != NULL) {
+        total_size = count * elem_size;
         memset(result, 0, total_size);
     }
     return result;
