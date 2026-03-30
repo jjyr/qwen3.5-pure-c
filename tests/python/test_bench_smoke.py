@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+import tempfile
 
 
 def test_bench_help():
@@ -115,46 +116,36 @@ def test_bench_runs_on_tiny_fixture():
     assert "decode_tok_s_avg=" in result.stdout
 
 
-def test_make_bench_runs_benchmark_when_bench_args_are_provided():
+def test_make_bench_standard_list_lists_fixed_scenarios():
     result = subprocess.run(
         [
             "make",
-            "bench",
-            "BENCH_ARGS=--backend ref --model tests/fixtures/tiny_model.qw35 --prompt hello --max-new-tokens 0 --runs 1 --warmup 0",
+            "bench-standard-list",
         ],
         capture_output=True,
         text=True,
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "bench:" in result.stdout
-    assert "summary:" in result.stdout
+    assert "tiny-ref-pp16" in result.stdout
+    assert "real-2b-pp512-accelerate" in result.stdout
 
 
-def test_make_bench_llama_apple_runs_two_llama_style_benchmarks():
-    result = subprocess.run(
-        [
-            "make",
-            "bench-llama-apple",
-            "LLAMA_BENCH_MODEL=tests/fixtures/tiny_model.qw35",
-            "LLAMA_BENCH_PREFILL_BACKEND=ref",
-            "LLAMA_BENCH_DECODE_BACKEND=ref",
-            "LLAMA_BENCH_THREADS=1",
-            "LLAMA_BENCH_PP=4",
-            "LLAMA_BENCH_TG=1",
-            "LLAMA_BENCH_DEPTH=4",
-            "LLAMA_BENCH_RUNS=1",
-            "LLAMA_BENCH_WARMUP=0",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def test_make_bench_runs_standard_benchmark_target():
+    with tempfile.TemporaryDirectory(prefix="qw35-make-bench-") as tmpdir:
+        result = subprocess.run(
+            [
+                "make",
+                "bench",
+                f"BENCH_STANDARD_ARGS=--scenario tiny-ref-pp16 --output-dir {tmpdir}",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
     assert result.returncode == 0, result.stderr
-    assert "== pp4 ==" in result.stdout
-    assert "== tg1 @ d4 ==" in result.stdout
-    assert result.stdout.count("bench:") == 2
-    assert result.stdout.count("summary:") == 2
+    assert "WROTE" in result.stdout
+    assert "RESULT tiny-ref-pp16" in result.stdout
 
 
 def test_bench_runs_prompt_processing_with_synthetic_token_counts():

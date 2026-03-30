@@ -7,7 +7,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MODEL_DIR = Path("/Users/jjy/Models/Qwen3.5-2B")
-PACKED_MODEL = REPO_ROOT / "build" / "model-cache" / "Qwen3.5-2B-text.qw35"
+PACKED_MODEL = REPO_ROOT / ".cache" / "qw35" / "model-cache" / "Qwen3.5-2B-text.qw35"
 MIN_PACK_BYTES = 1_000_000_000
 
 

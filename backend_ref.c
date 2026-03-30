@@ -371,7 +371,165 @@ void qw35_backend_destroy(qw35_backend_t *backend) {
 }
 
 #ifndef QW35_BUILD_METAL
+qw35_status_t qw35_backend_init_metal(qw35_backend_t *backend) {
+    (void)backend;
+    return QW35_ERR_INVALID_ARGUMENT;
+}
+
 bool qw35_backend_metal_available(void) {
     return false;
+}
+
+bool qw35_backend_metal_use_gemv_default(void) {
+    return false;
+}
+
+bool qw35_backend_metal_use_gemm_nt(size_t m, size_t n, size_t k) {
+    (void)m;
+    (void)n;
+    (void)k;
+    return false;
+}
+
+qw35_status_t qw35_backend_metal_mlp_prefill_batch(
+    const qw35_backend_t *backend,
+    const float *input,
+    size_t count,
+    size_t input_dim,
+    const float *gate_proj,
+    const float *up_proj,
+    size_t hidden_dim,
+    const float *down_proj,
+    size_t output_dim,
+    float *output) {
+    (void)backend;
+    (void)input;
+    (void)count;
+    (void)input_dim;
+    (void)gate_proj;
+    (void)up_proj;
+    (void)hidden_dim;
+    (void)down_proj;
+    (void)output_dim;
+    (void)output;
+    return QW35_ERR_INVALID_ARGUMENT;
+}
+
+qw35_status_t qw35_backend_metal_full_attention_prefill_projections(
+    const qw35_backend_t *backend,
+    const float *input,
+    size_t count,
+    size_t hidden_size,
+    const float *q_proj,
+    size_t q_proj_rows,
+    const float *k_proj,
+    const float *v_proj,
+    size_t kv_rows,
+    float *q_gate,
+    float *k_out,
+    float *v_out) {
+    (void)backend;
+    (void)input;
+    (void)count;
+    (void)hidden_size;
+    (void)q_proj;
+    (void)q_proj_rows;
+    (void)k_proj;
+    (void)v_proj;
+    (void)kv_rows;
+    (void)q_gate;
+    (void)k_out;
+    (void)v_out;
+    return QW35_ERR_INVALID_ARGUMENT;
+}
+
+qw35_status_t qw35_backend_metal_full_attention_prefill_block(
+    const qw35_backend_t *backend,
+    const float *input,
+    size_t count,
+    size_t hidden_size,
+    const float *q_proj,
+    size_t q_proj_rows,
+    const float *k_proj,
+    const float *v_proj,
+    size_t kv_rows,
+    float **q_gate,
+    float **k_out,
+    float **v_out) {
+    (void)backend;
+    (void)input;
+    (void)count;
+    (void)hidden_size;
+    (void)q_proj;
+    (void)q_proj_rows;
+    (void)k_proj;
+    (void)v_proj;
+    (void)kv_rows;
+    (void)q_gate;
+    (void)k_out;
+    (void)v_out;
+    return QW35_ERR_INVALID_ARGUMENT;
+}
+
+qw35_status_t qw35_backend_metal_linear_attention_prefill_projections(
+    const qw35_backend_t *backend,
+    const float *input,
+    size_t count,
+    size_t hidden_size,
+    const float *in_proj_qkvz,
+    size_t proj_qkvz_rows,
+    const float *in_proj_ba,
+    size_t proj_ba_rows,
+    float *proj_qkvz,
+    float *proj_ba) {
+    (void)backend;
+    (void)input;
+    (void)count;
+    (void)hidden_size;
+    (void)in_proj_qkvz;
+    (void)proj_qkvz_rows;
+    (void)in_proj_ba;
+    (void)proj_ba_rows;
+    (void)proj_qkvz;
+    (void)proj_ba;
+    return QW35_ERR_INVALID_ARGUMENT;
+}
+
+bool qw35_backend_metal_can_alias_bytes(const void *ptr, size_t bytes, size_t page_size) {
+    (void)ptr;
+    (void)bytes;
+    (void)page_size;
+    return false;
+}
+
+bool qw35_backend_metal_alias_mapped_range(
+    const void *mapping_base,
+    size_t mapping_size,
+    const void *ptr,
+    size_t bytes,
+    size_t page_size,
+    const void **out_alias_base,
+    size_t *out_alias_length,
+    size_t *out_alias_offset) {
+    (void)mapping_base;
+    (void)mapping_size;
+    (void)ptr;
+    (void)bytes;
+    (void)page_size;
+    (void)out_alias_base;
+    (void)out_alias_length;
+    (void)out_alias_offset;
+    return false;
+}
+
+void qw35_backend_set_pack_mapping(
+    qw35_backend_t *backend,
+    const void *mapping_base,
+    size_t mapping_size,
+    size_t page_size) {
+    (void)backend;
+    (void)mapping_base;
+    (void)mapping_size;
+    (void)page_size;
 }
 #endif

@@ -22,3 +22,15 @@ def test_golden_hf_has_help():
     )
     assert result.returncode == 0
     assert "--out-dir" in result.stdout
+
+
+def test_benchmark_standard_has_help():
+    result = subprocess.run(
+        ["python3", "tools/benchmark_standard.py", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert "compare" in result.stdout
+    assert "baseline" in result.stdout

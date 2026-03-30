@@ -99,7 +99,7 @@ Example benchmark run:
 ```bash
 ./build/qw35_bench \
   --backend accelerate \
-  --model build/model-cache/Qwen3.5-2B-text.qw35 \
+  --model .cache/qw35/model-cache/Qwen3.5-2B-text.qw35 \
   --prompt "Hello, who are you?" \
   --max-new-tokens 32 \
   --runs 5 \
@@ -108,11 +108,48 @@ Example benchmark run:
 
 Add `--profile --profile-json-out /tmp/qw35-profile.json` to emit a machine-readable JSON profile for the last measured run. The JSON includes `selected_backend`, `prefill_backend`, and `decode_backend` so mixed-policy runs stay explicit in saved artifacts.
 
+For long-term performance tracking, use the Python benchmark standards runner. It keeps fixed scenario definitions in `benchmarks/scenarios.json`, persists run artifacts under `.cache/qw35/benchmarks/runs`, and can compare a fresh run against a saved baseline.
+
+List the fixed scenarios:
+
+```bash
+python3 tools/benchmark_standard.py list
+make bench-standard-list
+```
+
+Run the default `standard` scenario set and persist a JSON artifact:
+
+```bash
+make MODE=release bench-standard
+```
+
+Run a specific smoke scenario and write the artifact to a custom directory:
+
+```bash
+python3 tools/benchmark_standard.py run \
+  --scenario tiny-ref-pp16 \
+  --output-dir /tmp/qw35-benchmark-runs
+```
+
+Promote a saved run to a named baseline and compare later runs against it:
+
+```bash
+python3 tools/benchmark_standard.py baseline \
+  --run .cache/qw35/benchmarks/runs/<timestamp>.json \
+  --name local-release
+
+python3 tools/benchmark_standard.py compare \
+  --baseline .cache/qw35/benchmarks/baselines/local-release.json \
+  --current .cache/qw35/benchmarks/runs/<timestamp>.json
+```
+
+The persisted JSON bundle records machine metadata, git revision, build mode, selected scenarios, raw stdout/stderr, and parsed summary metrics such as `prefill_tok_s_avg`, `decode_tok_s_avg`, `wall_s_avg`, `gflops`, and `avg_ms`. Regression checks use each scenario's configured metric policy from `benchmarks/scenarios.json`.
+
 Examples that mirror `llama-bench` semantics:
 
 ```bash
-./build/qw35_bench --model build/model-cache/Qwen3.5-2B-text.qw35 --backend accelerate --n-prompt 512 --n-gen 0 --runs 5 --warmup 1
-./build/qw35_bench --model build/model-cache/Qwen3.5-2B-text.qw35 --backend accelerate --n-depth 512 --n-gen 128 --runs 5 --warmup 1
+./build/qw35_bench --model .cache/qw35/model-cache/Qwen3.5-2B-text.qw35 --backend accelerate --n-prompt 512 --n-gen 0 --runs 5 --warmup 1
+./build/qw35_bench --model .cache/qw35/model-cache/Qwen3.5-2B-text.qw35 --backend accelerate --n-depth 512 --n-gen 128 --runs 5 --warmup 1
 ```
 
 The CLI and bench accept `--backend ref`, `--backend accelerate`, and `--backend metal`. `--backend` sets both phases to the same runtime, while `--prefill-backend` and `--decode-backend` let you route prompt prefill and token decode separately. When the two phases differ, `qw35_bench` prints `backend=mixed` and records the per-phase backend names alongside the profile output.
@@ -131,12 +168,12 @@ Example with the local 2B model directory:
 ```bash
 python3 tools/pack_model.py \
   --hf-dir ~/Models/Qwen3.5-2B \
-  --out build/model-cache/Qwen3.5-2B-text.qw35 \
+  --out .cache/qw35/model-cache/Qwen3.5-2B-text.qw35 \
   --text-only
 
 ./build/qw35_cli \
   --chat \
-  --model build/model-cache/Qwen3.5-2B-text.qw35 \
+  --model .cache/qw35/model-cache/Qwen3.5-2B-text.qw35 \
   --prompt "What is 2 plus 2?" \
   --max-new-tokens 32
 ```
@@ -154,7 +191,7 @@ Interactive example:
   --chat \
   --interactive \
   --stats \
-  --model build/model-cache/Qwen3.5-2B-text.qw35 \
+  --model .cache/qw35/model-cache/Qwen3.5-2B-text.qw35 \
   --max-new-tokens 64
 ```
 

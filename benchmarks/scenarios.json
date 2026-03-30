@@ -1,0 +1,237 @@
+{
+  "schema_version": 1,
+  "scenarios": [
+    {
+      "name": "tiny-ref-pp16",
+      "kind": "qw35_bench",
+      "description": "Tiny fixture prefill smoke scenario for validating the benchmark harness.",
+      "tags": ["smoke", "tiny", "prefill"],
+      "model_requirement": "tiny_fixture",
+      "binary": "./build/qw35_bench",
+      "args": [
+        "--backend",
+        "ref",
+        "--model",
+        "tests/fixtures/tiny_model.qw35",
+        "--n-prompt",
+        "16",
+        "--n-gen",
+        "0",
+        "--runs",
+        "2",
+        "--warmup",
+        "0"
+      ],
+      "regression_metrics": [
+        {
+          "name": "prefill_tok_s_avg",
+          "direction": "higher",
+          "max_regression_pct": 20.0
+        }
+      ]
+    },
+    {
+      "name": "tiny-ref-tg4-d16",
+      "kind": "qw35_bench",
+      "description": "Tiny fixture decode smoke scenario with fixed depth and generation length.",
+      "tags": ["smoke", "tiny", "decode"],
+      "model_requirement": "tiny_fixture",
+      "binary": "./build/qw35_bench",
+      "args": [
+        "--backend",
+        "ref",
+        "--model",
+        "tests/fixtures/tiny_model.qw35",
+        "--n-depth",
+        "16",
+        "--n-gen",
+        "4",
+        "--runs",
+        "2",
+        "--warmup",
+        "0"
+      ],
+      "regression_metrics": [
+        {
+          "name": "decode_tok_s_avg",
+          "direction": "higher",
+          "max_regression_pct": 20.0
+        }
+      ]
+    },
+    {
+      "name": "real-2b-pp512-accelerate",
+      "kind": "qw35_bench",
+      "description": "Primary long-term prefill baseline on the packed Qwen3.5-2B model.",
+      "tags": ["standard", "real-2b", "prefill", "accelerate"],
+      "model_requirement": "packed_real_2b",
+      "binary": "./build/qw35_bench",
+      "env": {
+        "VECLIB_MAXIMUM_THREADS": "4"
+      },
+      "args": [
+        "--backend",
+        "accelerate",
+        "--model",
+        ".cache/qw35/model-cache/Qwen3.5-2B-text.qw35",
+        "--n-prompt",
+        "512",
+        "--n-gen",
+        "0",
+        "--runs",
+        "5",
+        "--warmup",
+        "1"
+      ],
+      "regression_metrics": [
+        {
+          "name": "prefill_tok_s_avg",
+          "direction": "higher",
+          "max_regression_pct": 5.0
+        }
+      ]
+    },
+    {
+      "name": "real-2b-tg128-d512-accelerate",
+      "kind": "qw35_bench",
+      "description": "Primary long-term decode baseline on the packed Qwen3.5-2B model.",
+      "tags": ["standard", "real-2b", "decode", "accelerate"],
+      "model_requirement": "packed_real_2b",
+      "binary": "./build/qw35_bench",
+      "env": {
+        "VECLIB_MAXIMUM_THREADS": "4"
+      },
+      "args": [
+        "--backend",
+        "accelerate",
+        "--model",
+        ".cache/qw35/model-cache/Qwen3.5-2B-text.qw35",
+        "--n-depth",
+        "512",
+        "--n-gen",
+        "128",
+        "--runs",
+        "5",
+        "--warmup",
+        "1"
+      ],
+      "regression_metrics": [
+        {
+          "name": "decode_tok_s_avg",
+          "direction": "higher",
+          "max_regression_pct": 5.0
+        }
+      ]
+    },
+    {
+      "name": "real-2b-pp512-mixed-metal-accelerate",
+      "kind": "qw35_bench",
+      "description": "Metal prefill and Accelerate decode comparison scenario with fixed KV types.",
+      "tags": ["metal", "real-2b", "prefill", "mixed"],
+      "model_requirement": "packed_real_2b",
+      "binary": "./build/qw35_bench",
+      "env": {
+        "VECLIB_MAXIMUM_THREADS": "4"
+      },
+      "args": [
+        "--prefill-backend",
+        "metal",
+        "--decode-backend",
+        "accelerate",
+        "--kv-type-k",
+        "bf16",
+        "--kv-type-v",
+        "f16",
+        "--model",
+        ".cache/qw35/model-cache/Qwen3.5-2B-text.qw35",
+        "--n-prompt",
+        "512",
+        "--n-gen",
+        "0",
+        "--runs",
+        "5",
+        "--warmup",
+        "1"
+      ],
+      "regression_metrics": [
+        {
+          "name": "prefill_tok_s_avg",
+          "direction": "higher",
+          "max_regression_pct": 7.5
+        }
+      ]
+    },
+    {
+      "name": "real-2b-tg128-d512-mixed-metal-accelerate",
+      "kind": "qw35_bench",
+      "description": "Metal-enabled comparison scenario for hybrid execution at fixed context depth.",
+      "tags": ["metal", "real-2b", "decode", "mixed"],
+      "model_requirement": "packed_real_2b",
+      "binary": "./build/qw35_bench",
+      "env": {
+        "VECLIB_MAXIMUM_THREADS": "4"
+      },
+      "args": [
+        "--prefill-backend",
+        "metal",
+        "--decode-backend",
+        "accelerate",
+        "--kv-type-k",
+        "bf16",
+        "--kv-type-v",
+        "f16",
+        "--model",
+        ".cache/qw35/model-cache/Qwen3.5-2B-text.qw35",
+        "--n-depth",
+        "512",
+        "--n-gen",
+        "128",
+        "--runs",
+        "5",
+        "--warmup",
+        "1"
+      ],
+      "regression_metrics": [
+        {
+          "name": "decode_tok_s_avg",
+          "direction": "higher",
+          "max_regression_pct": 7.5
+        }
+      ]
+    },
+    {
+      "name": "gemm-nt-1x1536x1536-accelerate",
+      "kind": "bench_gemm_nt",
+      "description": "Microbenchmark for the decode-shaped GEMM_NT hot path on Accelerate.",
+      "tags": ["standard", "micro", "accelerate", "decode"],
+      "model_requirement": "none",
+      "binary": "./build/bench_gemm_nt",
+      "args": [
+        "--backend",
+        "accelerate",
+        "--m",
+        "1",
+        "--n",
+        "1536",
+        "--k",
+        "1536",
+        "--iters",
+        "20",
+        "--warmup",
+        "3"
+      ],
+      "regression_metrics": [
+        {
+          "name": "gflops",
+          "direction": "higher",
+          "max_regression_pct": 5.0
+        },
+        {
+          "name": "avg_ms",
+          "direction": "lower",
+          "max_regression_pct": 5.0
+        }
+      ]
+    }
+  ]
+}

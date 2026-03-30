@@ -78,6 +78,30 @@ int main(void) {
         1.0f, -0.5f, 0.25f,
         -0.75f, 0.5f, 1.25f,
     };
+    const float attn_q_proj[8] = {
+        1.0f, -0.5f,
+        0.25f, 0.75f,
+        -1.0f, 0.5f,
+        1.5f, 2.0f,
+    };
+    const float attn_k_proj[4] = {
+        0.75f, -0.25f,
+        -0.5f, 1.25f,
+    };
+    const float attn_v_proj[4] = {
+        1.0f, 0.5f,
+        -0.25f, 1.5f,
+    };
+    const float linear_in_proj_qkvz[8] = {
+        0.5f, -1.0f,
+        1.5f, 0.25f,
+        -0.75f, 0.5f,
+        0.0f, 2.0f,
+    };
+    const float linear_in_proj_ba[4] = {
+        1.0f, -0.5f,
+        0.25f, 1.25f,
+    };
     qw35_mlp_layer_t mlp_layer = {
         .input_dim = 2,
         .hidden_dim = 3,
@@ -88,10 +112,24 @@ int main(void) {
     };
     float ref_mlp_batch[8] = {0};
     float metal_mlp_batch[8] = {0};
+    float ref_q_gate[16] = {0};
+    float ref_k_proj[8] = {0};
+    float ref_v_proj[8] = {0};
+    float metal_q_gate[16] = {0};
+    float metal_k_proj[8] = {0};
+    float metal_v_proj[8] = {0};
+    float *metal_block_q_gate = NULL;
+    float *metal_block_k_proj = NULL;
+    float *metal_block_v_proj = NULL;
+    float ref_linear_qkvz[16] = {0};
+    float ref_linear_ba[8] = {0};
+    float metal_linear_qkvz[16] = {0};
+    float metal_linear_ba[8] = {0};
     qw35_arena_t arena = {0};
     qw35_backend_t ref = {0};
     qw35_backend_t acc = {0};
     qw35_backend_t metal = {0};
+    qw35_profile_t metal_profile = {0};
     uint16_t mixed_y_f16[4];
     uint16_t mixed_y_bf16[4];
     uint16_t mixed_x_f16[4];
@@ -123,6 +161,9 @@ int main(void) {
     assert(nearly_equal(acc_out[5], ref_out[5]));
     if (qw35_backend_metal_available()) {
         assert(qw35_backend_init_metal(&metal) == QW35_OK);
+        qw35_profile_set_enabled(&metal_profile, 1);
+        qw35_profile_set_phase(&metal_profile, QW35_PROFILE_PHASE_PREFILL);
+        metal.profile = &metal_profile;
         metal.ops.gemm_f32_nt(&metal, x, w, metal_out, 3, 2, 2);
         metal.ops.gemm_f32_nt(&metal, x, w, metal_out, 3, 2, 2);
         assert(nearly_equal(metal_out[0], ref_out[0]));
@@ -214,6 +255,10 @@ int main(void) {
     assert(nearly_equal(ref_softmax[2], acc_softmax[2]));
     if (qw35_backend_metal_available()) {
         memset(metal_mlp_batch, 0, sizeof(metal_mlp_batch));
+        memset(&metal_profile, 0, sizeof(metal_profile));
+        qw35_profile_set_enabled(&metal_profile, 1);
+        qw35_profile_set_phase(&metal_profile, QW35_PROFILE_PHASE_PREFILL);
+        metal.profile = &metal_profile;
         assert(qw35_backend_metal_mlp_prefill_batch(
                    &metal,
                    mlp_input,
@@ -228,6 +273,103 @@ int main(void) {
         for (size_t i = 0; i < 8; ++i) {
             assert(fabsf(metal_mlp_batch[i] - ref_mlp_batch[i]) < 1e-4f);
         }
+        ref.ops.gemm_f32_nt(&ref, mlp_input, attn_q_proj, ref_q_gate, 4, 4, 2);
+        ref.ops.gemm_f32_nt(&ref, mlp_input, attn_k_proj, ref_k_proj, 4, 2, 2);
+        ref.ops.gemm_f32_nt(&ref, mlp_input, attn_v_proj, ref_v_proj, 4, 2, 2);
+        memset(metal_q_gate, 0, sizeof(metal_q_gate));
+        memset(metal_k_proj, 0, sizeof(metal_k_proj));
+        memset(metal_v_proj, 0, sizeof(metal_v_proj));
+        memset(&metal_profile, 0, sizeof(metal_profile));
+        qw35_profile_set_enabled(&metal_profile, 1);
+        qw35_profile_set_phase(&metal_profile, QW35_PROFILE_PHASE_PREFILL);
+        metal.profile = &metal_profile;
+        assert(qw35_backend_metal_full_attention_prefill_projections(
+                   &metal,
+                   mlp_input,
+                   4,
+                   2,
+                   attn_q_proj,
+                   4,
+                   attn_k_proj,
+                   attn_v_proj,
+                   2,
+                   metal_q_gate,
+                   metal_k_proj,
+                   metal_v_proj) == QW35_OK);
+        for (size_t i = 0; i < 16; ++i) {
+            assert(fabsf(metal_q_gate[i] - ref_q_gate[i]) < 1e-4f);
+        }
+        for (size_t i = 0; i < 8; ++i) {
+            assert(fabsf(metal_k_proj[i] - ref_k_proj[i]) < 1e-4f);
+            assert(fabsf(metal_v_proj[i] - ref_v_proj[i]) < 1e-4f);
+        }
+        assert(metal_profile.metal[QW35_PROFILE_PHASE_PREFILL][QW35_PROFILE_METAL_COPY_IN].calls == 1U);
+        assert(metal_profile.metal[QW35_PROFILE_PHASE_PREFILL][QW35_PROFILE_METAL_SYNC].calls == 1U);
+        assert(metal_profile.metal[QW35_PROFILE_PHASE_PREFILL][QW35_PROFILE_METAL_COPY_OUT].calls == 1U);
+        assert(metal_profile.backend[QW35_PROFILE_PHASE_PREFILL][QW35_PROFILE_BACKEND_GEMM_NT].calls == 3U);
+        metal_block_q_gate = NULL;
+        metal_block_k_proj = NULL;
+        metal_block_v_proj = NULL;
+        memset(&metal_profile, 0, sizeof(metal_profile));
+        qw35_profile_set_enabled(&metal_profile, 1);
+        qw35_profile_set_phase(&metal_profile, QW35_PROFILE_PHASE_PREFILL);
+        metal.profile = &metal_profile;
+        assert(qw35_backend_metal_full_attention_prefill_block(
+                   &metal,
+                   mlp_input,
+                   4,
+                   2,
+                   attn_q_proj,
+                   4,
+                   attn_k_proj,
+                   attn_v_proj,
+                   2,
+                   &metal_block_q_gate,
+                   &metal_block_k_proj,
+                   &metal_block_v_proj) == QW35_OK);
+        assert(metal_block_q_gate != NULL);
+        assert(metal_block_k_proj != NULL);
+        assert(metal_block_v_proj != NULL);
+        for (size_t i = 0; i < 16; ++i) {
+            assert(fabsf(metal_block_q_gate[i] - ref_q_gate[i]) < 1e-4f);
+        }
+        for (size_t i = 0; i < 8; ++i) {
+            assert(fabsf(metal_block_k_proj[i] - ref_k_proj[i]) < 1e-4f);
+            assert(fabsf(metal_block_v_proj[i] - ref_v_proj[i]) < 1e-4f);
+        }
+        assert(metal_profile.metal[QW35_PROFILE_PHASE_PREFILL][QW35_PROFILE_METAL_COPY_IN].calls == 1U);
+        assert(metal_profile.metal[QW35_PROFILE_PHASE_PREFILL][QW35_PROFILE_METAL_SYNC].calls == 1U);
+        assert(metal_profile.metal[QW35_PROFILE_PHASE_PREFILL][QW35_PROFILE_METAL_COPY_OUT].calls == 0U);
+        assert(metal_profile.backend[QW35_PROFILE_PHASE_PREFILL][QW35_PROFILE_BACKEND_GEMM_NT].calls == 3U);
+        ref.ops.gemm_f32_nt(&ref, mlp_input, linear_in_proj_qkvz, ref_linear_qkvz, 4, 4, 2);
+        ref.ops.gemm_f32_nt(&ref, mlp_input, linear_in_proj_ba, ref_linear_ba, 4, 2, 2);
+        memset(metal_linear_qkvz, 0, sizeof(metal_linear_qkvz));
+        memset(metal_linear_ba, 0, sizeof(metal_linear_ba));
+        memset(&metal_profile, 0, sizeof(metal_profile));
+        qw35_profile_set_enabled(&metal_profile, 1);
+        qw35_profile_set_phase(&metal_profile, QW35_PROFILE_PHASE_PREFILL);
+        metal.profile = &metal_profile;
+        assert(qw35_backend_metal_linear_attention_prefill_projections(
+                   &metal,
+                   mlp_input,
+                   4,
+                   2,
+                   linear_in_proj_qkvz,
+                   4,
+                   linear_in_proj_ba,
+                   2,
+                   metal_linear_qkvz,
+                   metal_linear_ba) == QW35_OK);
+        for (size_t i = 0; i < 16; ++i) {
+            assert(fabsf(metal_linear_qkvz[i] - ref_linear_qkvz[i]) < 1e-4f);
+        }
+        for (size_t i = 0; i < 8; ++i) {
+            assert(fabsf(metal_linear_ba[i] - ref_linear_ba[i]) < 1e-4f);
+        }
+        assert(metal_profile.metal[QW35_PROFILE_PHASE_PREFILL][QW35_PROFILE_METAL_COPY_IN].calls == 1U);
+        assert(metal_profile.metal[QW35_PROFILE_PHASE_PREFILL][QW35_PROFILE_METAL_SYNC].calls == 1U);
+        assert(metal_profile.metal[QW35_PROFILE_PHASE_PREFILL][QW35_PROFILE_METAL_COPY_OUT].calls == 1U);
+        assert(metal_profile.backend[QW35_PROFILE_PHASE_PREFILL][QW35_PROFILE_BACKEND_GEMM_NT].calls == 2U);
         metal.ops.gemv_f32_transpose(&metal, gemv_t_matrix, gemv_t_x, metal_gemv_t, 3, 2);
         metal.ops.ger_f32(&metal, 0.5f, ger_x, ger_y, metal_ger, 2, 3);
         assert(nearly_equal(metal_gemv_t[0], ref_gemv_t[0]));

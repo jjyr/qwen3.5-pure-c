@@ -26,6 +26,8 @@ typedef struct qw35_metal_prefill_scope_s {
     size_t gate_capacity;
     id<MTLBuffer> up_buffer;
     size_t up_capacity;
+    id<MTLBuffer> value_buffer;
+    size_t value_capacity;
 } qw35_metal_prefill_scope_t;
 
 typedef struct qw35_metal_context_s {
@@ -286,6 +288,7 @@ static void qw35_metal_release_prefill_scope(qw35_metal_prefill_scope_t *scope) 
     qw35_metal_release_scope_buffer(&scope->input_buffer, &scope->input_capacity);
     qw35_metal_release_scope_buffer(&scope->gate_buffer, &scope->gate_capacity);
     qw35_metal_release_scope_buffer(&scope->up_buffer, &scope->up_capacity);
+    qw35_metal_release_scope_buffer(&scope->value_buffer, &scope->value_capacity);
 }
 
 static id<MTLBuffer> qw35_metal_get_weight_buffer(
@@ -944,6 +947,450 @@ extern "C" qw35_status_t qw35_backend_metal_mlp_prefill_batch(
         }
     }
     backend->ops.gemm_f32_nt(backend, gate_ptr, down_proj, output, count, output_dim, hidden_dim);
+    return QW35_OK;
+}
+
+static qw35_status_t qw35_metal_full_attention_prefill_projections_inplace(
+    const qw35_backend_t *backend,
+    const float *input,
+    size_t count,
+    size_t hidden_size,
+    const float *q_proj,
+    size_t q_proj_rows,
+    const float *k_proj,
+    const float *v_proj,
+    size_t kv_rows,
+    float **out_q_gate,
+    float **out_k_out,
+    float **out_v_out) {
+    qw35_metal_context_t *ctx = qw35_metal_context_from_backend(backend);
+    qw35_metal_prefill_scope_t *scope;
+    id<MTLBuffer> q_weight_buffer;
+    id<MTLBuffer> k_weight_buffer;
+    id<MTLBuffer> v_weight_buffer;
+    MPSMatrixMultiplication *q_kernel;
+    MPSMatrixMultiplication *kv_kernel;
+    id<MTLCommandBuffer> command_buffer;
+    NSUInteger q_weight_offset = 0U;
+    NSUInteger k_weight_offset = 0U;
+    NSUInteger v_weight_offset = 0U;
+    size_t input_bytes;
+    size_t q_bytes;
+    size_t kv_bytes;
+    double op_start = qw35_backend_profile_start(backend);
+    double start_time;
+    double elapsed;
+    float *q_gate_ptr;
+    float *k_out_ptr;
+    float *v_out_ptr;
+
+    if (ctx == NULL || input == NULL || count == 0U || hidden_size == 0U ||
+        q_proj == NULL || q_proj_rows == 0U || k_proj == NULL || v_proj == NULL ||
+        kv_rows == 0U || out_q_gate == NULL || out_k_out == NULL || out_v_out == NULL) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (count > SIZE_MAX / hidden_size ||
+        count > SIZE_MAX / q_proj_rows ||
+        count > SIZE_MAX / kv_rows ||
+        q_proj_rows > SIZE_MAX / hidden_size ||
+        kv_rows > SIZE_MAX / hidden_size) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (count > NSUIntegerMax || hidden_size > NSUIntegerMax ||
+        q_proj_rows > NSUIntegerMax || kv_rows > NSUIntegerMax) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    scope = &ctx->prefill_scope;
+    input_bytes = count * hidden_size * sizeof(float);
+    q_bytes = count * q_proj_rows * sizeof(float);
+    kv_bytes = count * kv_rows * sizeof(float);
+    scope->input_buffer = qw35_metal_ensure_staging_buffer(
+        ctx->runtime,
+        &scope->input_buffer,
+        &scope->input_capacity,
+        input_bytes);
+    scope->gate_buffer = qw35_metal_ensure_staging_buffer(
+        ctx->runtime,
+        &scope->gate_buffer,
+        &scope->gate_capacity,
+        q_bytes);
+    scope->up_buffer = qw35_metal_ensure_staging_buffer(
+        ctx->runtime,
+        &scope->up_buffer,
+        &scope->up_capacity,
+        kv_bytes);
+    scope->value_buffer = qw35_metal_ensure_staging_buffer(
+        ctx->runtime,
+        &scope->value_buffer,
+        &scope->value_capacity,
+        kv_bytes);
+    q_weight_buffer = qw35_metal_get_weight_buffer(
+        ctx,
+        q_proj,
+        q_proj_rows * hidden_size * sizeof(float),
+        &q_weight_offset);
+    k_weight_buffer = qw35_metal_get_weight_buffer(
+        ctx,
+        k_proj,
+        kv_rows * hidden_size * sizeof(float),
+        &k_weight_offset);
+    v_weight_buffer = qw35_metal_get_weight_buffer(
+        ctx,
+        v_proj,
+        kv_rows * hidden_size * sizeof(float),
+        &v_weight_offset);
+    q_kernel = qw35_metal_get_matmul_kernel(
+        ctx,
+        NO,
+        YES,
+        (NSUInteger)count,
+        (NSUInteger)q_proj_rows,
+        (NSUInteger)hidden_size);
+    kv_kernel = qw35_metal_get_matmul_kernel(
+        ctx,
+        NO,
+        YES,
+        (NSUInteger)count,
+        (NSUInteger)kv_rows,
+        (NSUInteger)hidden_size);
+    if (scope->input_buffer == nil || scope->gate_buffer == nil ||
+        scope->up_buffer == nil || scope->value_buffer == nil ||
+        q_weight_buffer == nil || k_weight_buffer == nil || v_weight_buffer == nil ||
+        q_kernel == nil || kv_kernel == nil) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    start_time = qw35_profile_now_seconds();
+    memcpy([scope->input_buffer contents], input, input_bytes);
+    qw35_backend_profile_add_metal(backend, QW35_PROFILE_METAL_COPY_IN, qw35_profile_now_seconds() - start_time);
+
+    command_buffer = [ctx->runtime->queue commandBuffer];
+    if (command_buffer == nil ||
+        !qw35_metal_encode_matrix_multiplication(
+            q_kernel,
+            command_buffer,
+            scope->input_buffer,
+            0U,
+            (NSUInteger)count,
+            (NSUInteger)hidden_size,
+            (NSUInteger)(hidden_size * sizeof(float)),
+            q_weight_buffer,
+            q_weight_offset,
+            (NSUInteger)q_proj_rows,
+            (NSUInteger)hidden_size,
+            (NSUInteger)(hidden_size * sizeof(float)),
+            scope->gate_buffer,
+            0U,
+            (NSUInteger)count,
+            (NSUInteger)q_proj_rows,
+            (NSUInteger)(q_proj_rows * sizeof(float))) ||
+        !qw35_metal_encode_matrix_multiplication(
+            kv_kernel,
+            command_buffer,
+            scope->input_buffer,
+            0U,
+            (NSUInteger)count,
+            (NSUInteger)hidden_size,
+            (NSUInteger)(hidden_size * sizeof(float)),
+            k_weight_buffer,
+            k_weight_offset,
+            (NSUInteger)kv_rows,
+            (NSUInteger)hidden_size,
+            (NSUInteger)(hidden_size * sizeof(float)),
+            scope->up_buffer,
+            0U,
+            (NSUInteger)count,
+            (NSUInteger)kv_rows,
+            (NSUInteger)(kv_rows * sizeof(float))) ||
+        !qw35_metal_encode_matrix_multiplication(
+            kv_kernel,
+            command_buffer,
+            scope->input_buffer,
+            0U,
+            (NSUInteger)count,
+            (NSUInteger)hidden_size,
+            (NSUInteger)(hidden_size * sizeof(float)),
+            v_weight_buffer,
+            v_weight_offset,
+            (NSUInteger)kv_rows,
+            (NSUInteger)hidden_size,
+            (NSUInteger)(hidden_size * sizeof(float)),
+            scope->value_buffer,
+            0U,
+            (NSUInteger)count,
+            (NSUInteger)kv_rows,
+            (NSUInteger)(kv_rows * sizeof(float)))) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    start_time = qw35_profile_now_seconds();
+    [command_buffer commit];
+    [command_buffer waitUntilCompleted];
+    if (command_buffer.status != MTLCommandBufferStatusCompleted) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    qw35_backend_profile_add_metal(backend, QW35_PROFILE_METAL_SYNC, qw35_profile_now_seconds() - start_time);
+
+    q_gate_ptr = (float *)[scope->gate_buffer contents];
+    k_out_ptr = (float *)[scope->up_buffer contents];
+    v_out_ptr = (float *)[scope->value_buffer contents];
+    if (q_gate_ptr == NULL || k_out_ptr == NULL || v_out_ptr == NULL) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    *out_q_gate = q_gate_ptr;
+    *out_k_out = k_out_ptr;
+    *out_v_out = v_out_ptr;
+
+    if (op_start > 0.0 && backend != NULL && backend->profile != NULL && backend->profile->enabled) {
+        elapsed = qw35_profile_now_seconds() - op_start;
+        qw35_profile_add_backend(backend->profile, QW35_PROFILE_BACKEND_GEMM_NT, elapsed / 3.0);
+        qw35_profile_add_backend(backend->profile, QW35_PROFILE_BACKEND_GEMM_NT, elapsed / 3.0);
+        qw35_profile_add_backend(backend->profile, QW35_PROFILE_BACKEND_GEMM_NT, elapsed / 3.0);
+    }
+
+    return QW35_OK;
+}
+
+extern "C" qw35_status_t qw35_backend_metal_full_attention_prefill_projections(
+    const qw35_backend_t *backend,
+    const float *input,
+    size_t count,
+    size_t hidden_size,
+    const float *q_proj,
+    size_t q_proj_rows,
+    const float *k_proj,
+    const float *v_proj,
+    size_t kv_rows,
+    float *q_gate,
+    float *k_out,
+    float *v_out) {
+    float *q_gate_ptr = NULL;
+    float *k_out_ptr = NULL;
+    float *v_out_ptr = NULL;
+    size_t q_bytes;
+    size_t kv_bytes;
+    double start_time;
+
+    if (q_gate == NULL || k_out == NULL || v_out == NULL || q_proj_rows == 0U || kv_rows == 0U) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (count > SIZE_MAX / q_proj_rows || count > SIZE_MAX / kv_rows) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    if (qw35_metal_full_attention_prefill_projections_inplace(
+            backend,
+            input,
+            count,
+            hidden_size,
+            q_proj,
+            q_proj_rows,
+            k_proj,
+            v_proj,
+            kv_rows,
+            &q_gate_ptr,
+            &k_out_ptr,
+            &v_out_ptr) != QW35_OK) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    q_bytes = count * q_proj_rows * sizeof(float);
+    kv_bytes = count * kv_rows * sizeof(float);
+    start_time = qw35_profile_now_seconds();
+    memcpy(q_gate, q_gate_ptr, q_bytes);
+    memcpy(k_out, k_out_ptr, kv_bytes);
+    memcpy(v_out, v_out_ptr, kv_bytes);
+    qw35_backend_profile_add_metal(backend, QW35_PROFILE_METAL_COPY_OUT, qw35_profile_now_seconds() - start_time);
+    return QW35_OK;
+}
+
+extern "C" qw35_status_t qw35_backend_metal_full_attention_prefill_block(
+    const qw35_backend_t *backend,
+    const float *input,
+    size_t count,
+    size_t hidden_size,
+    const float *q_proj,
+    size_t q_proj_rows,
+    const float *k_proj,
+    const float *v_proj,
+    size_t kv_rows,
+    float **q_gate,
+    float **k_out,
+    float **v_out) {
+    return qw35_metal_full_attention_prefill_projections_inplace(
+        backend,
+        input,
+        count,
+        hidden_size,
+        q_proj,
+        q_proj_rows,
+        k_proj,
+        v_proj,
+        kv_rows,
+        q_gate,
+        k_out,
+        v_out);
+}
+
+extern "C" qw35_status_t qw35_backend_metal_linear_attention_prefill_projections(
+    const qw35_backend_t *backend,
+    const float *input,
+    size_t count,
+    size_t hidden_size,
+    const float *in_proj_qkvz,
+    size_t proj_qkvz_rows,
+    const float *in_proj_ba,
+    size_t proj_ba_rows,
+    float *proj_qkvz,
+    float *proj_ba) {
+    qw35_metal_context_t *ctx = qw35_metal_context_from_backend(backend);
+    qw35_metal_prefill_scope_t *scope;
+    id<MTLBuffer> qkvz_weight_buffer;
+    id<MTLBuffer> ba_weight_buffer;
+    MPSMatrixMultiplication *qkvz_kernel;
+    MPSMatrixMultiplication *ba_kernel;
+    id<MTLCommandBuffer> command_buffer;
+    NSUInteger qkvz_weight_offset = 0U;
+    NSUInteger ba_weight_offset = 0U;
+    size_t input_bytes;
+    size_t qkvz_bytes;
+    size_t ba_bytes;
+    double op_start = qw35_backend_profile_start(backend);
+    double start_time;
+    double elapsed;
+
+    if (ctx == NULL || input == NULL || count == 0U || hidden_size == 0U ||
+        in_proj_qkvz == NULL || proj_qkvz_rows == 0U ||
+        in_proj_ba == NULL || proj_ba_rows == 0U ||
+        proj_qkvz == NULL || proj_ba == NULL) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (count > SIZE_MAX / hidden_size ||
+        count > SIZE_MAX / proj_qkvz_rows ||
+        count > SIZE_MAX / proj_ba_rows ||
+        proj_qkvz_rows > SIZE_MAX / hidden_size ||
+        proj_ba_rows > SIZE_MAX / hidden_size) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (count > NSUIntegerMax || hidden_size > NSUIntegerMax ||
+        proj_qkvz_rows > NSUIntegerMax || proj_ba_rows > NSUIntegerMax) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    scope = &ctx->prefill_scope;
+    input_bytes = count * hidden_size * sizeof(float);
+    qkvz_bytes = count * proj_qkvz_rows * sizeof(float);
+    ba_bytes = count * proj_ba_rows * sizeof(float);
+    scope->input_buffer = qw35_metal_ensure_staging_buffer(
+        ctx->runtime,
+        &scope->input_buffer,
+        &scope->input_capacity,
+        input_bytes);
+    scope->gate_buffer = qw35_metal_ensure_staging_buffer(
+        ctx->runtime,
+        &scope->gate_buffer,
+        &scope->gate_capacity,
+        qkvz_bytes);
+    scope->up_buffer = qw35_metal_ensure_staging_buffer(
+        ctx->runtime,
+        &scope->up_buffer,
+        &scope->up_capacity,
+        ba_bytes);
+    qkvz_weight_buffer = qw35_metal_get_weight_buffer(
+        ctx,
+        in_proj_qkvz,
+        proj_qkvz_rows * hidden_size * sizeof(float),
+        &qkvz_weight_offset);
+    ba_weight_buffer = qw35_metal_get_weight_buffer(
+        ctx,
+        in_proj_ba,
+        proj_ba_rows * hidden_size * sizeof(float),
+        &ba_weight_offset);
+    qkvz_kernel = qw35_metal_get_matmul_kernel(
+        ctx,
+        NO,
+        YES,
+        (NSUInteger)count,
+        (NSUInteger)proj_qkvz_rows,
+        (NSUInteger)hidden_size);
+    ba_kernel = qw35_metal_get_matmul_kernel(
+        ctx,
+        NO,
+        YES,
+        (NSUInteger)count,
+        (NSUInteger)proj_ba_rows,
+        (NSUInteger)hidden_size);
+    if (scope->input_buffer == nil || scope->gate_buffer == nil || scope->up_buffer == nil ||
+        qkvz_weight_buffer == nil || ba_weight_buffer == nil ||
+        qkvz_kernel == nil || ba_kernel == nil) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    start_time = qw35_profile_now_seconds();
+    memcpy([scope->input_buffer contents], input, input_bytes);
+    qw35_backend_profile_add_metal(backend, QW35_PROFILE_METAL_COPY_IN, qw35_profile_now_seconds() - start_time);
+
+    command_buffer = [ctx->runtime->queue commandBuffer];
+    if (command_buffer == nil ||
+        !qw35_metal_encode_matrix_multiplication(
+            qkvz_kernel,
+            command_buffer,
+            scope->input_buffer,
+            0U,
+            (NSUInteger)count,
+            (NSUInteger)hidden_size,
+            (NSUInteger)(hidden_size * sizeof(float)),
+            qkvz_weight_buffer,
+            qkvz_weight_offset,
+            (NSUInteger)proj_qkvz_rows,
+            (NSUInteger)hidden_size,
+            (NSUInteger)(hidden_size * sizeof(float)),
+            scope->gate_buffer,
+            0U,
+            (NSUInteger)count,
+            (NSUInteger)proj_qkvz_rows,
+            (NSUInteger)(proj_qkvz_rows * sizeof(float))) ||
+        !qw35_metal_encode_matrix_multiplication(
+            ba_kernel,
+            command_buffer,
+            scope->input_buffer,
+            0U,
+            (NSUInteger)count,
+            (NSUInteger)hidden_size,
+            (NSUInteger)(hidden_size * sizeof(float)),
+            ba_weight_buffer,
+            ba_weight_offset,
+            (NSUInteger)proj_ba_rows,
+            (NSUInteger)hidden_size,
+            (NSUInteger)(hidden_size * sizeof(float)),
+            scope->up_buffer,
+            0U,
+            (NSUInteger)count,
+            (NSUInteger)proj_ba_rows,
+            (NSUInteger)(proj_ba_rows * sizeof(float)))) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    start_time = qw35_profile_now_seconds();
+    [command_buffer commit];
+    [command_buffer waitUntilCompleted];
+    if (command_buffer.status != MTLCommandBufferStatusCompleted) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    qw35_backend_profile_add_metal(backend, QW35_PROFILE_METAL_SYNC, qw35_profile_now_seconds() - start_time);
+
+    start_time = qw35_profile_now_seconds();
+    memcpy(proj_qkvz, [scope->gate_buffer contents], qkvz_bytes);
+    memcpy(proj_ba, [scope->up_buffer contents], ba_bytes);
+    qw35_backend_profile_add_metal(backend, QW35_PROFILE_METAL_COPY_OUT, qw35_profile_now_seconds() - start_time);
+
+    if (op_start > 0.0 && backend != NULL && backend->profile != NULL && backend->profile->enabled) {
+        elapsed = qw35_profile_now_seconds() - op_start;
+        qw35_profile_add_backend(backend->profile, QW35_PROFILE_BACKEND_GEMM_NT, elapsed * 0.5);
+        qw35_profile_add_backend(backend->profile, QW35_PROFILE_BACKEND_GEMM_NT, elapsed * 0.5);
+    }
+
     return QW35_OK;
 }
 

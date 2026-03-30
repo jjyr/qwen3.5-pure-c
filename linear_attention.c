@@ -203,8 +203,25 @@ qw35_status_t qw35_linear_attention_forward_ex(
     }
 
     if (use_batch_gemm) {
-        backend->ops.gemm_f32_nt(backend, input, layer->in_proj_qkvz, proj_qkvz, layer->seq_len, proj_qkvz_rows, layer->hidden_size);
-        backend->ops.gemm_f32_nt(backend, input, layer->in_proj_ba, proj_ba, layer->seq_len, proj_ba_rows, layer->hidden_size);
+        int used_metal_batch =
+            backend->kind == QW35_BACKEND_METAL &&
+            qw35_backend_metal_use_gemm_nt(layer->seq_len, proj_qkvz_rows, layer->hidden_size) &&
+            qw35_backend_metal_use_gemm_nt(layer->seq_len, proj_ba_rows, layer->hidden_size) &&
+            qw35_backend_metal_linear_attention_prefill_projections(
+                backend,
+                input,
+                layer->seq_len,
+                layer->hidden_size,
+                layer->in_proj_qkvz,
+                proj_qkvz_rows,
+                layer->in_proj_ba,
+                proj_ba_rows,
+                proj_qkvz,
+                proj_ba) == QW35_OK;
+        if (!used_metal_batch) {
+            backend->ops.gemm_f32_nt(backend, input, layer->in_proj_qkvz, proj_qkvz, layer->seq_len, proj_qkvz_rows, layer->hidden_size);
+            backend->ops.gemm_f32_nt(backend, input, layer->in_proj_ba, proj_ba, layer->seq_len, proj_ba_rows, layer->hidden_size);
+        }
         for (token = 0; token < layer->seq_len; ++token) {
             memcpy(mixed_qkv_in + token * conv_dim, proj_qkvz + token * proj_qkvz_rows, conv_dim * sizeof(float));
         }

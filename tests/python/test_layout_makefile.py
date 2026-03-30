@@ -35,3 +35,21 @@ def test_makefile_help():
     )
     assert result.returncode == 0
     assert "test" in result.stdout
+    assert "make bench       " in result.stdout
+    assert "bench-standard" in result.stdout
+    assert "bench-llama-apple" not in result.stdout
+
+
+def test_gitignore_covers_local_cache_dirs():
+    gitignore = Path(".gitignore").read_text(encoding="utf-8")
+    assert ".cache/" in gitignore
+
+
+def test_makefile_scopes_depfiles_to_build_objects():
+    makefile = Path("Makefile").read_text(encoding="utf-8")
+    assert "CFLAGS := -std=c17 -Wall -Wextra -MMD -MP" not in makefile
+    assert "OBJCXXFLAGS := -std=c++17 -Wall -Wextra -MMD -MP" not in makefile
+    assert "DEPFLAGS = -MMD -MP -MF $(@:.o=.d)" in makefile
+    assert "DEPFLAGS := -MMD -MP -MF $(@:.o=.d)" not in makefile
+    assert "$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@" in makefile
+    assert "$(OBJCXX) $(CPPFLAGS) $(OBJCXXFLAGS) $(DEPFLAGS) -c $< -o $@" in makefile

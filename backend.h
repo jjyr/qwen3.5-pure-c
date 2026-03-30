@@ -88,6 +88,43 @@ qw35_status_t qw35_backend_metal_mlp_prefill_batch(
     const float *down_proj,
     size_t output_dim,
     float *output);
+qw35_status_t qw35_backend_metal_full_attention_prefill_projections(
+    const qw35_backend_t *backend,
+    const float *input,
+    size_t count,
+    size_t hidden_size,
+    const float *q_proj,
+    size_t q_proj_rows,
+    const float *k_proj,
+    const float *v_proj,
+    size_t kv_rows,
+    float *q_gate,
+    float *k_out,
+    float *v_out);
+qw35_status_t qw35_backend_metal_full_attention_prefill_block(
+    const qw35_backend_t *backend,
+    const float *input,
+    size_t count,
+    size_t hidden_size,
+    const float *q_proj,
+    size_t q_proj_rows,
+    const float *k_proj,
+    const float *v_proj,
+    size_t kv_rows,
+    float **q_gate,
+    float **k_out,
+    float **v_out);
+qw35_status_t qw35_backend_metal_linear_attention_prefill_projections(
+    const qw35_backend_t *backend,
+    const float *input,
+    size_t count,
+    size_t hidden_size,
+    const float *in_proj_qkvz,
+    size_t proj_qkvz_rows,
+    const float *in_proj_ba,
+    size_t proj_ba_rows,
+    float *proj_qkvz,
+    float *proj_ba);
 bool qw35_backend_metal_can_alias_bytes(const void *ptr, size_t bytes, size_t page_size);
 bool qw35_backend_metal_alias_mapped_range(
     const void *mapping_base,

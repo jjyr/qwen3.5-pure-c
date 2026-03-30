@@ -9,6 +9,15 @@ static float qw35_sigmoidf(float x) {
     return 1.0f / (1.0f + expf(-x));
 }
 
+static int qw35_use_metal_full_attention_prefill_block(void) {
+    const char *value = getenv("QW35_METAL_FULL_ATTN_BLOCK");
+
+    if (value == NULL || value[0] == '\0') {
+        return 1;
+    }
+    return !(value[0] == '0' && value[1] == '\0');
+}
+
 qw35_status_t qw35_full_attention_forward_ex(
     const qw35_backend_t *backend,
     qw35_arena_t *arena,
@@ -25,10 +34,15 @@ qw35_status_t qw35_full_attention_forward_ex(
     size_t required;
     size_t attn_dim;
     int use_batch_gemm;
+    int use_metal_block;
+    int needs_proj_workspace;
     float scale;
     float *q_gate;
     float *k_proj;
     float *v_proj;
+    float *metal_q_gate;
+    float *metal_k_proj;
+    float *metal_v_proj;
     float *attn_flat;
     float *scores;
     int cache_is_f32;
@@ -46,23 +60,58 @@ qw35_status_t qw35_full_attention_forward_ex(
     max_scores = cache->length + layer->seq_len;
     scale = 1.0f / sqrtf((float)layer->head_dim);
     use_batch_gemm = layer->seq_len > 1U && backend->ops.gemm_f32_nt != NULL;
+    use_metal_block = 0;
+    needs_proj_workspace = 1;
+    metal_q_gate = NULL;
+    metal_k_proj = NULL;
+    metal_v_proj = NULL;
     cache_is_f32 =
         cache->key_dtype == QW35_KV_CACHE_DTYPE_F32 &&
         cache->value_dtype == QW35_KV_CACHE_DTYPE_F32;
 
+    if (layer->seq_len > 1U &&
+        backend->kind == QW35_BACKEND_METAL &&
+        qw35_use_metal_full_attention_prefill_block()) {
+        if (qw35_backend_metal_full_attention_prefill_block(
+                backend,
+                input,
+                layer->seq_len,
+                layer->hidden_size,
+                layer->q_proj,
+                q_proj_rows,
+                layer->k_proj,
+                layer->v_proj,
+                kv_rows,
+                &metal_q_gate,
+                &metal_k_proj,
+                &metal_v_proj) == QW35_OK) {
+            use_metal_block = 1;
+            needs_proj_workspace = 0;
+        }
+    }
+
     mark = qw35_arena_mark(arena);
     required = mark +
-        layer->seq_len * q_proj_rows * sizeof(float) +
-        2U * layer->seq_len * kv_rows * sizeof(float) +
+        (needs_proj_workspace ? layer->seq_len * q_proj_rows * sizeof(float) : 0U) +
+        (needs_proj_workspace ? 2U * layer->seq_len * kv_rows * sizeof(float) : 0U) +
         layer->seq_len * attn_dim * sizeof(float) +
         (max_scores == 0U ? 1U : max_scores) * sizeof(float) +
         5U * 64U;
     if (qw35_arena_reserve(arena, required, 64U) != QW35_OK) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
-    q_gate = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * q_proj_rows, sizeof(float), 64U);
-    k_proj = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * kv_rows, sizeof(float), 64U);
-    v_proj = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * kv_rows, sizeof(float), 64U);
+    q_gate = NULL;
+    k_proj = NULL;
+    v_proj = NULL;
+    if (needs_proj_workspace) {
+        q_gate = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * q_proj_rows, sizeof(float), 64U);
+        k_proj = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * kv_rows, sizeof(float), 64U);
+        v_proj = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * kv_rows, sizeof(float), 64U);
+    } else {
+        q_gate = metal_q_gate;
+        k_proj = metal_k_proj;
+        v_proj = metal_v_proj;
+    }
     attn_flat = (float *)qw35_arena_alloc_zero(arena, layer->seq_len * attn_dim, sizeof(float), 64U);
     scores = (float *)qw35_arena_alloc_zero(arena, max_scores == 0U ? 1U : max_scores, sizeof(float), 64U);
     if (q_gate == NULL || k_proj == NULL || v_proj == NULL || attn_flat == NULL || scores == NULL) {
@@ -70,10 +119,29 @@ qw35_status_t qw35_full_attention_forward_ex(
         return QW35_ERR_INVALID_ARGUMENT;
     }
 
-    if (use_batch_gemm) {
-        backend->ops.gemm_f32_nt(backend, input, layer->q_proj, q_gate, layer->seq_len, q_proj_rows, layer->hidden_size);
-        backend->ops.gemm_f32_nt(backend, input, layer->k_proj, k_proj, layer->seq_len, kv_rows, layer->hidden_size);
-        backend->ops.gemm_f32_nt(backend, input, layer->v_proj, v_proj, layer->seq_len, kv_rows, layer->hidden_size);
+    if (use_batch_gemm && !use_metal_block) {
+        int used_metal_batch =
+            backend->kind == QW35_BACKEND_METAL &&
+            qw35_backend_metal_use_gemm_nt(layer->seq_len, q_proj_rows, layer->hidden_size) &&
+            qw35_backend_metal_use_gemm_nt(layer->seq_len, kv_rows, layer->hidden_size) &&
+            qw35_backend_metal_full_attention_prefill_projections(
+                backend,
+                input,
+                layer->seq_len,
+                layer->hidden_size,
+                layer->q_proj,
+                q_proj_rows,
+                layer->k_proj,
+                layer->v_proj,
+                kv_rows,
+                q_gate,
+                k_proj,
+                v_proj) == QW35_OK;
+        if (!used_metal_batch) {
+            backend->ops.gemm_f32_nt(backend, input, layer->q_proj, q_gate, layer->seq_len, q_proj_rows, layer->hidden_size);
+            backend->ops.gemm_f32_nt(backend, input, layer->k_proj, k_proj, layer->seq_len, kv_rows, layer->hidden_size);
+            backend->ops.gemm_f32_nt(backend, input, layer->v_proj, v_proj, layer->seq_len, kv_rows, layer->hidden_size);
+        }
     }
 
     for (token = 0; token < layer->seq_len; ++token) {

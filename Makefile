@@ -11,31 +11,26 @@ OBJ_STAMP := $(OBJ_DIR)/.dir-stamp
 ENABLE_ACCELERATE ?= 1
 ENABLE_METAL ?= 1
 MODE ?= debug
-BENCH_ARGS ?=
-LLAMA_BENCH_MODEL ?= build/model-cache/Qwen3.5-2B-text.qw35
-LLAMA_BENCH_PREFILL_BACKEND ?= metal
-LLAMA_BENCH_DECODE_BACKEND ?= accelerate
-LLAMA_BENCH_KV_TYPE_K ?= bf16
-LLAMA_BENCH_KV_TYPE_V ?= f16
-LLAMA_BENCH_THREADS ?= 4
-LLAMA_BENCH_PP ?= 512
-LLAMA_BENCH_TG ?= 128
-LLAMA_BENCH_DEPTH ?= 512
-LLAMA_BENCH_RUNS ?= 5
-LLAMA_BENCH_WARMUP ?= 1
-LLAMA_BENCH_EXTRA_ARGS ?=
-CHAT_CLI_MODEL ?= $(LLAMA_BENCH_MODEL)
-CHAT_CLI_PREFILL_BACKEND ?= $(LLAMA_BENCH_PREFILL_BACKEND)
-CHAT_CLI_DECODE_BACKEND ?= $(LLAMA_BENCH_DECODE_BACKEND)
-CHAT_CLI_KV_TYPE_K ?= $(LLAMA_BENCH_KV_TYPE_K)
-CHAT_CLI_KV_TYPE_V ?= $(LLAMA_BENCH_KV_TYPE_V)
-CHAT_CLI_THREADS ?= $(LLAMA_BENCH_THREADS)
+BENCH_STANDARD_ARGS ?=
+QW35_CACHE_DIR ?= .cache/qw35
+QW35_MODEL_CACHE_DIR ?= $(QW35_CACHE_DIR)/model-cache
+QW35_BENCHMARK_DIR ?= $(QW35_CACHE_DIR)/benchmarks
+QW35_BENCHMARK_RUN_DIR ?= $(QW35_BENCHMARK_DIR)/runs
+QW35_BENCHMARK_BASELINE_DIR ?= $(QW35_BENCHMARK_DIR)/baselines
+QW35_PACKED_MODEL ?= $(QW35_MODEL_CACHE_DIR)/Qwen3.5-2B-text.qw35
+CHAT_CLI_MODEL ?= $(QW35_PACKED_MODEL)
+CHAT_CLI_PREFILL_BACKEND ?= metal
+CHAT_CLI_DECODE_BACKEND ?= accelerate
+CHAT_CLI_KV_TYPE_K ?= bf16
+CHAT_CLI_KV_TYPE_V ?= f16
+CHAT_CLI_THREADS ?= 4
 CHAT_CLI_MAX_NEW_TOKENS ?= 64
 CHAT_CLI_EXTRA_ARGS ?=
 
 CPPFLAGS := -I.
-CFLAGS := -std=c17 -Wall -Wextra -MMD -MP
-OBJCXXFLAGS := -std=c++17 -Wall -Wextra -MMD -MP
+CFLAGS := -std=c17 -Wall -Wextra
+OBJCXXFLAGS := -std=c++17 -Wall -Wextra
+DEPFLAGS = -MMD -MP -MF $(@:.o=.d)
 LDFLAGS :=
 LDLIBS := -lm
 
@@ -107,7 +102,7 @@ DEPS := $(LIB_OBJS:.o=.d) $(CLI_OBJS:.o=.d) $(BENCH_OBJS:.o=.d) $(GEMM_NT_BENCH_
 
 .SECONDARY:
 
-.PHONY: all build help clean test test-unit test-python bench bench-gemm-nt bench-llama-apple chat-cli
+.PHONY: all build help clean test test-unit test-python bench bench-standard bench-standard-list chat-cli
 
 all: build
 
@@ -116,21 +111,24 @@ build: $(LIB) $(CLI) $(BENCH) $(GEMM_NT_BENCH) $(TEST_BINS)
 help:
 	@printf "Targets:\\n"
 	@printf "  make build       Build libqw35.a, qw35_cli, qw35_bench, and unit tests\\n"
-	@printf "  make bench       Run qw35_bench (pass BENCH_ARGS='...')\\n"
-	@printf "  make bench-llama-apple Run apples-to-apples llama-style pp/tg benchmark\\n"
+	@printf "  make bench       Alias for bench-standard\\n"
+	@printf "  make bench-standard Run fixed benchmark scenarios through the Python standards runner\\n"
+	@printf "  make bench-standard-list List fixed benchmark scenarios\\n"
 	@printf "  make chat-cli    Start the pure C interactive chat CLI\\n"
-	@printf "  make bench-gemm-nt Build bench_gemm_nt\\n"
 	@printf "  make test-unit   Run compiled unit tests\\n"
 	@printf "  make test-python Run Python smoke tests\\n"
 	@printf "  make test        Run unit and Python tests\\n"
 	@printf "  make clean       Remove build artifacts\\n"
 	@printf "\\nVariables:\\n"
 	@printf "  MODE=release|debug\\n"
-	@printf "  BENCH_ARGS='--model ...'\\n"
-	@printf "  LLAMA_BENCH_MODEL=build/model-cache/Qwen3.5-2B-text.qw35\\n"
-	@printf "  LLAMA_BENCH_THREADS=4\\n"
-	@printf "  CHAT_CLI_MODEL=$(LLAMA_BENCH_MODEL)\\n"
-	@printf "  CHAT_CLI_THREADS=$(LLAMA_BENCH_THREADS)\\n"
+	@printf "  BENCH_STANDARD_ARGS='--scenario tiny-ref-pp16'\\n"
+	@printf "  QW35_CACHE_DIR=$(QW35_CACHE_DIR)\\n"
+	@printf "  QW35_MODEL_CACHE_DIR=$(QW35_MODEL_CACHE_DIR)\\n"
+	@printf "  QW35_BENCHMARK_RUN_DIR=$(QW35_BENCHMARK_RUN_DIR)\\n"
+	@printf "  QW35_BENCHMARK_BASELINE_DIR=$(QW35_BENCHMARK_BASELINE_DIR)\\n"
+	@printf "  QW35_PACKED_MODEL=$(QW35_PACKED_MODEL)\\n"
+	@printf "  CHAT_CLI_MODEL=$(CHAT_CLI_MODEL)\\n"
+	@printf "  CHAT_CLI_THREADS=$(CHAT_CLI_THREADS)\\n"
 	@printf "  ENABLE_ACCELERATE=1|0\\n"
 	@printf "  ENABLE_METAL=1|0\\n"
 
@@ -143,10 +141,10 @@ $(OBJ_STAMP):
 	@touch $@
 
 $(OBJ_DIR)/%.o: %.c | $(OBJ_STAMP)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
 $(OBJ_DIR)/%.o: %.mm | $(OBJ_STAMP)
-	$(OBJCXX) $(CPPFLAGS) $(OBJCXXFLAGS) -c $< -o $@
+	$(OBJCXX) $(CPPFLAGS) $(OBJCXXFLAGS) $(DEPFLAGS) -c $< -o $@
 
 $(LIB): $(LIB_OBJS) | $(BUILD_STAMP)
 	$(AR) rcs $@ $^
@@ -163,40 +161,13 @@ $(GEMM_NT_BENCH): $(GEMM_NT_BENCH_OBJS) $(LIB) | $(BUILD_STAMP)
 $(BUILD_DIR)/%: $(OBJ_DIR)/%.o $(LIB) | $(BUILD_STAMP)
 	$(OBJCXX) $(LDFLAGS) -o $@ $< $(LIB) $(LDLIBS)
 
-bench: $(BENCH)
-	@if [ -n "$(strip $(BENCH_ARGS))" ]; then \
-		./build/qw35_bench $(BENCH_ARGS); \
-	else \
-		printf "missing BENCH_ARGS\\n"; \
-		printf "example: make bench BENCH_ARGS='--backend ref --model tests/fixtures/tiny_model.qw35 --prompt hello --max-new-tokens 1 --runs 1 --warmup 0'\\n"; \
-		exit 1; \
-	fi
+bench: bench-standard
 
-bench-llama-apple: $(BENCH)
-	@printf "== pp$(LLAMA_BENCH_PP) ==\\n"
-	@/usr/bin/env VECLIB_MAXIMUM_THREADS=$(LLAMA_BENCH_THREADS) ./build/qw35_bench \
-		--model $(LLAMA_BENCH_MODEL) \
-		--prefill-backend $(LLAMA_BENCH_PREFILL_BACKEND) \
-		--decode-backend $(LLAMA_BENCH_DECODE_BACKEND) \
-		--kv-type-k $(LLAMA_BENCH_KV_TYPE_K) \
-		--kv-type-v $(LLAMA_BENCH_KV_TYPE_V) \
-		--n-prompt $(LLAMA_BENCH_PP) \
-		--n-gen 0 \
-		--runs $(LLAMA_BENCH_RUNS) \
-		--warmup $(LLAMA_BENCH_WARMUP) \
-		$(LLAMA_BENCH_EXTRA_ARGS)
-	@printf "== tg$(LLAMA_BENCH_TG) @ d$(LLAMA_BENCH_DEPTH) ==\\n"
-	@/usr/bin/env VECLIB_MAXIMUM_THREADS=$(LLAMA_BENCH_THREADS) ./build/qw35_bench \
-		--model $(LLAMA_BENCH_MODEL) \
-		--prefill-backend $(LLAMA_BENCH_PREFILL_BACKEND) \
-		--decode-backend $(LLAMA_BENCH_DECODE_BACKEND) \
-		--kv-type-k $(LLAMA_BENCH_KV_TYPE_K) \
-		--kv-type-v $(LLAMA_BENCH_KV_TYPE_V) \
-		--n-depth $(LLAMA_BENCH_DEPTH) \
-		--n-gen $(LLAMA_BENCH_TG) \
-		--runs $(LLAMA_BENCH_RUNS) \
-		--warmup $(LLAMA_BENCH_WARMUP) \
-		$(LLAMA_BENCH_EXTRA_ARGS)
+bench-standard-list:
+	@python3 tools/benchmark_standard.py list $(BENCH_STANDARD_ARGS)
+
+bench-standard: $(BENCH) $(GEMM_NT_BENCH)
+	@python3 tools/benchmark_standard.py run --build-mode $(MODE) $(BENCH_STANDARD_ARGS)
 
 chat-cli: $(CLI)
 	@/usr/bin/env VECLIB_MAXIMUM_THREADS=$(CHAT_CLI_THREADS) ./build/qw35_cli \
@@ -210,8 +181,6 @@ chat-cli: $(CLI)
 		--kv-type-v $(CHAT_CLI_KV_TYPE_V) \
 		--max-new-tokens $(CHAT_CLI_MAX_NEW_TOKENS) \
 		$(CHAT_CLI_EXTRA_ARGS)
-
-bench-gemm-nt: $(GEMM_NT_BENCH)
 
 test-unit: $(TEST_BINS)
 	@set -e; \
