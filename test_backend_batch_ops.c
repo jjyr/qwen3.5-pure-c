@@ -30,6 +30,8 @@ int main(void) {
     const float gemv_t_x[3] = {1.0f, 2.0f, 3.0f};
     const float ger_x[2] = {1.0f, 2.0f};
     const float ger_y[3] = {3.0f, 4.0f, 5.0f};
+    const float mixed_x[4] = {1.0f, -2.0f, 0.5f, 3.5f};
+    const float mixed_y[4] = {-1.0f, 0.25f, 2.0f, -4.0f};
     const float weight[3] = {0.5f, 1.0f, -0.5f};
     const float logits[3] = {1.0f, 0.0f, -1.0f};
     float ref_out[6] = {0};
@@ -52,6 +54,10 @@ int main(void) {
     float acc_norm[3] = {0};
     float ref_softmax[3] = {0};
     float acc_softmax[3] = {0};
+    float ref_half_axpy[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+    float ref_bfloat_axpy[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+    float acc_half_axpy[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+    float acc_bfloat_axpy[4] = {0.5f, 0.5f, 0.5f, 0.5f};
     const float mlp_input[8] = {
         1.0f, 2.0f,
         -1.0f, 0.5f,
@@ -86,9 +92,20 @@ int main(void) {
     qw35_backend_t ref = {0};
     qw35_backend_t acc = {0};
     qw35_backend_t metal = {0};
+    uint16_t mixed_y_f16[4];
+    uint16_t mixed_y_bf16[4];
+    uint16_t mixed_x_f16[4];
+    uint16_t mixed_x_bf16[4];
+    size_t i;
 
     qw35_backend_init_ref(&ref);
     qw35_backend_init_accelerate(&acc);
+    for (i = 0; i < 4; ++i) {
+        mixed_y_f16[i] = qw35_f32_to_f16(mixed_y[i]);
+        mixed_y_bf16[i] = qw35_f32_to_bf16(mixed_y[i]);
+        mixed_x_f16[i] = qw35_f32_to_f16(mixed_x[i]);
+        mixed_x_bf16[i] = qw35_f32_to_bf16(mixed_x[i]);
+    }
 
     ref.ops.gemm_f32_nt(&ref, x, w, ref_out, 3, 2, 2);
     acc.ops.gemm_f32_nt(&acc, x, w, acc_out, 3, 2, 2);
@@ -121,6 +138,18 @@ int main(void) {
 
     assert(nearly_equal(ref.ops.dot_f32(&ref, a, b, 3), 32.0f));
     assert(nearly_equal(acc.ops.dot_f32(&acc, a, b, 3), 32.0f));
+    assert(nearly_equal(
+        ref.ops.dot_f16bf16_f32(&ref, mixed_x, mixed_y_f16, QW35_KV_CACHE_DTYPE_F16, 4),
+        ref.ops.dot_f32(&ref, mixed_x, mixed_y, 4)));
+    assert(nearly_equal(
+        ref.ops.dot_f16bf16_f32(&ref, mixed_x, mixed_y_bf16, QW35_KV_CACHE_DTYPE_BF16, 4),
+        ref.ops.dot_f32(&ref, mixed_x, mixed_y, 4)));
+    assert(nearly_equal(
+        acc.ops.dot_f16bf16_f32(&acc, mixed_x, mixed_y_f16, QW35_KV_CACHE_DTYPE_F16, 4),
+        acc.ops.dot_f32(&acc, mixed_x, mixed_y, 4)));
+    assert(nearly_equal(
+        acc.ops.dot_f16bf16_f32(&acc, mixed_x, mixed_y_bf16, QW35_KV_CACHE_DTYPE_BF16, 4),
+        acc.ops.dot_f32(&acc, mixed_x, mixed_y, 4)));
 
     ref.ops.axpy_f32(&ref, 0.5f, a, ref_y, 3);
     acc.ops.axpy_f32(&acc, 0.5f, a, acc_y, 3);
@@ -130,6 +159,16 @@ int main(void) {
     assert(nearly_equal(acc_y[0], 1.5f));
     assert(nearly_equal(acc_y[1], 2.0f));
     assert(nearly_equal(acc_y[2], 2.5f));
+    ref.ops.axpy_f16bf16_f32(&ref, 0.25f, mixed_x_f16, QW35_KV_CACHE_DTYPE_F16, ref_half_axpy, 4);
+    ref.ops.axpy_f16bf16_f32(&ref, 0.25f, mixed_x_bf16, QW35_KV_CACHE_DTYPE_BF16, ref_bfloat_axpy, 4);
+    acc.ops.axpy_f16bf16_f32(&acc, 0.25f, mixed_x_f16, QW35_KV_CACHE_DTYPE_F16, acc_half_axpy, 4);
+    acc.ops.axpy_f16bf16_f32(&acc, 0.25f, mixed_x_bf16, QW35_KV_CACHE_DTYPE_BF16, acc_bfloat_axpy, 4);
+    for (i = 0; i < 4; ++i) {
+        assert(nearly_equal(ref_half_axpy[i], 0.5f + 0.25f * mixed_x[i]));
+        assert(nearly_equal(ref_bfloat_axpy[i], 0.5f + 0.25f * mixed_x[i]));
+        assert(nearly_equal(acc_half_axpy[i], ref_half_axpy[i]));
+        assert(nearly_equal(acc_bfloat_axpy[i], ref_bfloat_axpy[i]));
+    }
 
     ref.ops.mul_f32(&ref, a, b, ref_mul, 3);
     acc.ops.mul_f32(&acc, a, b, acc_mul, 3);

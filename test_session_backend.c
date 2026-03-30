@@ -36,5 +36,26 @@ int main(void) {
     assert(session.model.backend.kind == QW35_BACKEND_REF);
     qw35_session_close(&session);
 
+    assert(qw35_session_open_with_backend_kind(
+               "tests/fixtures/tiny_model.qw35",
+               QW35_BACKEND_REF,
+               &session) == QW35_OK);
+    assert(qw35_session_set_kv_cache_dtype(
+               &session,
+               QW35_KV_CACHE_DTYPE_BF16,
+               QW35_KV_CACHE_DTYPE_F16) == QW35_OK);
+    assert(session.kv_key_dtype == QW35_KV_CACHE_DTYPE_BF16);
+    assert(session.kv_value_dtype == QW35_KV_CACHE_DTYPE_F16);
+    assert(qw35_session_prefill_text(&session, "hello") == QW35_OK);
+    assert(qw35_session_prepare_generation(&session, 1U) == QW35_OK);
+    {
+        int token = qw35_session_sample_next_token(&session);
+        assert(token >= 0);
+        assert(qw35_session_decode_token(&session, token) == QW35_OK);
+        assert(session.has_last_token);
+        assert(session.last_token == token);
+    }
+    qw35_session_close(&session);
+
     return 0;
 }

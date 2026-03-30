@@ -5,27 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-static float qw35_dot(const float *a, const float *b, size_t n) {
-    float acc = 0.0f;
-    size_t i;
-
-    for (i = 0; i < n; ++i) {
-        acc += a[i] * b[i];
-    }
-
-    return acc;
-}
-
 static float qw35_sigmoidf(float x) {
     return 1.0f / (1.0f + expf(-x));
-}
-
-static void qw35_axpy_scalar(float alpha, const float *x, float *y, size_t n) {
-    size_t i;
-
-    for (i = 0; i < n; ++i) {
-        y[i] += alpha * x[i];
-    }
 }
 
 qw35_status_t qw35_full_attention_forward_ex(
@@ -50,6 +31,7 @@ qw35_status_t qw35_full_attention_forward_ex(
     float *v_proj;
     float *attn_flat;
     float *scores;
+    int cache_is_f32;
 
     if (backend == NULL || arena == NULL || layer == NULL || cache == NULL || input == NULL || output == NULL ||
         backend->ops.gemv_f32 == NULL || backend->ops.rmsnorm_f32 == NULL ||
@@ -64,6 +46,9 @@ qw35_status_t qw35_full_attention_forward_ex(
     max_scores = cache->length + layer->seq_len;
     scale = 1.0f / sqrtf((float)layer->head_dim);
     use_batch_gemm = layer->seq_len > 1U && backend->ops.gemm_f32_nt != NULL;
+    cache_is_f32 =
+        cache->key_dtype == QW35_KV_CACHE_DTYPE_F32 &&
+        cache->value_dtype == QW35_KV_CACHE_DTYPE_F32;
 
     mark = qw35_arena_mark(arena);
     required = mark +
@@ -142,24 +127,51 @@ qw35_status_t qw35_full_attention_forward_ex(
 
             memset(scores, 0, cache->length * sizeof(float));
             for (pos = 0; pos < cache->length; ++pos) {
-                const float *cached_k =
-                    cache->key + pos * qkv_group_size + kv_head * layer->head_dim;
-                if (backend->ops.dot_f32 != NULL) {
+                if (cache_is_f32 && backend->ops.dot_f32 != NULL) {
+                    const float *cached_k =
+                        (const float *)cache->key +
+                        pos * qkv_group_size + kv_head * layer->head_dim;
                     scores[pos] = backend->ops.dot_f32(backend, query + h * layer->head_dim, cached_k, layer->head_dim) * scale;
+                } else if (!cache_is_f32 && backend->ops.dot_f16bf16_f32 != NULL) {
+                    const void *cached_k =
+                        (const uint8_t *)cache->key +
+                        (pos * qkv_group_size + kv_head * layer->head_dim) *
+                        qw35_kv_cache_dtype_size(cache->key_dtype);
+                    scores[pos] = backend->ops.dot_f16bf16_f32(
+                        backend,
+                        query + h * layer->head_dim,
+                        cached_k,
+                        cache->key_dtype,
+                        layer->head_dim) * scale;
                 } else {
-                    scores[pos] = qw35_dot(query + h * layer->head_dim, cached_k, layer->head_dim) * scale;
+                    qw35_arena_reset(arena, mark);
+                    return QW35_ERR_INVALID_ARGUMENT;
                 }
             }
             backend->ops.softmax_f32(backend, scores, scores, cache->length);
 
             for (pos = 0; pos < cache->length; ++pos) {
-                const float *cached_v =
-                    cache->value + pos * qkv_group_size + kv_head * layer->head_dim;
                 float *attn_head = attn_token + h * layer->head_dim;
-                if (backend->ops.axpy_f32 != NULL) {
+                if (cache_is_f32 && backend->ops.axpy_f32 != NULL) {
+                    const float *cached_v =
+                        (const float *)cache->value +
+                        pos * qkv_group_size + kv_head * layer->head_dim;
                     backend->ops.axpy_f32(backend, scores[pos], cached_v, attn_head, layer->head_dim);
+                } else if (!cache_is_f32 && backend->ops.axpy_f16bf16_f32 != NULL) {
+                    const void *cached_v =
+                        (const uint8_t *)cache->value +
+                        (pos * qkv_group_size + kv_head * layer->head_dim) *
+                        qw35_kv_cache_dtype_size(cache->value_dtype);
+                    backend->ops.axpy_f16bf16_f32(
+                        backend,
+                        scores[pos],
+                        cached_v,
+                        cache->value_dtype,
+                        attn_head,
+                        layer->head_dim);
                 } else {
-                    qw35_axpy_scalar(scores[pos], cached_v, attn_head, layer->head_dim);
+                    qw35_arena_reset(arena, mark);
+                    return QW35_ERR_INVALID_ARGUMENT;
                 }
             }
         }

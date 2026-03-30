@@ -233,6 +233,23 @@ static int qw35_validate_backend_plan(const qw35_session_backend_plan_t *backend
     return 1;
 }
 
+static int qw35_configure_session(
+    qw35_session_t *session,
+    int profile_mode,
+    qw35_kv_cache_dtype_t kv_type_k,
+    qw35_kv_cache_dtype_t kv_type_v) {
+    if (session == NULL) {
+        return 0;
+    }
+    if (qw35_session_set_kv_cache_dtype(session, kv_type_k, kv_type_v) != QW35_OK) {
+        return 0;
+    }
+    if (profile_mode) {
+        qw35_session_set_profiling(session, 1);
+    }
+    return 1;
+}
+
 static int qw35_load_prompt_ids(
     const char *path,
     int **out_ids,
@@ -497,6 +514,8 @@ static int qw35_run_single(
     const char *system_prompt,
     const char *prompt_ids_path,
     const qw35_session_backend_plan_t *backend_plan,
+    qw35_kv_cache_dtype_t kv_type_k,
+    qw35_kv_cache_dtype_t kv_type_v,
     int chat_mode,
     int max_new_tokens,
     int stats_mode,
@@ -507,8 +526,10 @@ static int qw35_run_single(
         fprintf(stderr, "failed to open model\n");
         return 1;
     }
-    if (profile_mode) {
-        qw35_session_set_profiling(&session, 1);
+    if (!qw35_configure_session(&session, profile_mode, kv_type_k, kv_type_v)) {
+        qw35_session_close(&session);
+        fprintf(stderr, "failed to configure session\n");
+        return 1;
     }
 
     if (chat_mode) {
@@ -583,6 +604,8 @@ static int qw35_run_interactive(
     const char *initial_prompt,
     const char *system_prompt,
     const qw35_session_backend_plan_t *backend_plan,
+    qw35_kv_cache_dtype_t kv_type_k,
+    qw35_kv_cache_dtype_t kv_type_v,
     int chat_mode,
     int max_new_tokens,
     int stats_mode,
@@ -595,8 +618,11 @@ static int qw35_run_interactive(
         fprintf(stderr, "failed to open model\n");
         return 1;
     }
-    if (chat_mode && profile_mode) {
-        qw35_session_set_profiling(&chat_session, 1);
+    if (chat_mode &&
+        !qw35_configure_session(&chat_session, profile_mode, kv_type_k, kv_type_v)) {
+        qw35_session_close(&chat_session);
+        fprintf(stderr, "failed to configure session\n");
+        return 1;
     }
 
     if (initial_prompt != NULL && initial_prompt[0] != '\0') {
@@ -632,8 +658,10 @@ static int qw35_run_interactive(
                 fprintf(stderr, "failed to open model\n");
                 return 1;
             }
-            if (profile_mode) {
-                qw35_session_set_profiling(&session, 1);
+            if (!qw35_configure_session(&session, profile_mode, kv_type_k, kv_type_v)) {
+                qw35_session_close(&session);
+                fprintf(stderr, "failed to configure session\n");
+                return 1;
             }
             ok = qw35_run_text_turn(&session, initial_prompt, initial_prompt, 0, max_new_tokens, NULL, stats_mode, profile_mode);
             qw35_session_close(&session);
@@ -699,8 +727,11 @@ static int qw35_run_interactive(
                 fprintf(stderr, "failed to open model\n");
                 return 1;
             }
-            if (profile_mode) {
-                qw35_session_set_profiling(&session, 1);
+            if (!qw35_configure_session(&session, profile_mode, kv_type_k, kv_type_v)) {
+                qw35_session_close(&session);
+                free(line);
+                fprintf(stderr, "failed to configure session\n");
+                return 1;
             }
             ok = qw35_run_text_turn(&session, line, line, 0, max_new_tokens, NULL, stats_mode, profile_mode);
             qw35_session_close(&session);
@@ -729,6 +760,8 @@ static void qw35_print_help(void) {
     puts("  --backend <name>");
     puts("  --prefill-backend <name>");
     puts("  --decode-backend <name>");
+    puts("  -ctk, --kv-type-k <f32|f16|bf16>");
+    puts("  -ctv, --kv-type-v <f32|f16|bf16>");
     puts("  --system <text>");
     puts("  --max-new-tokens <n>");
     puts("  --temperature <f>");
@@ -746,6 +779,8 @@ int main(int argc, char **argv) {
     qw35_backend_kind_t backend_kind = QW35_BACKEND_ACCELERATE;
     qw35_backend_kind_t prefill_backend_kind = QW35_BACKEND_ACCELERATE;
     qw35_backend_kind_t decode_backend_kind = QW35_BACKEND_ACCELERATE;
+    qw35_kv_cache_dtype_t kv_type_k = QW35_KV_CACHE_DTYPE_F32;
+    qw35_kv_cache_dtype_t kv_type_v = QW35_KV_CACHE_DTYPE_F32;
     int has_prefill_backend = 0;
     int has_decode_backend = 0;
     int chat_mode = 0;
@@ -815,6 +850,20 @@ int main(int argc, char **argv) {
             has_decode_backend = 1;
             continue;
         }
+        if ((strcmp(argv[i], "--kv-type-k") == 0 || strcmp(argv[i], "-ctk") == 0) && i + 1 < argc) {
+            if (!qw35_kv_cache_dtype_from_name(argv[++i], &kv_type_k)) {
+                fprintf(stderr, "unsupported --kv-type-k\n");
+                return 1;
+            }
+            continue;
+        }
+        if ((strcmp(argv[i], "--kv-type-v") == 0 || strcmp(argv[i], "-ctv") == 0) && i + 1 < argc) {
+            if (!qw35_kv_cache_dtype_from_name(argv[++i], &kv_type_v)) {
+                fprintf(stderr, "unsupported --kv-type-v\n");
+                return 1;
+            }
+            continue;
+        }
         if (strcmp(argv[i], "--max-new-tokens") == 0 && i + 1 < argc) {
             max_new_tokens = atoi(argv[++i]);
             continue;
@@ -854,6 +903,8 @@ int main(int argc, char **argv) {
             prompt,
             system_prompt,
             &backend_plan,
+            kv_type_k,
+            kv_type_v,
             chat_mode,
             max_new_tokens,
             stats_mode,
@@ -866,6 +917,8 @@ int main(int argc, char **argv) {
         system_prompt,
         prompt_ids_path,
         &backend_plan,
+        kv_type_k,
+        kv_type_v,
         chat_mode,
         max_new_tokens,
         stats_mode,

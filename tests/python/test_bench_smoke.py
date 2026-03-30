@@ -48,6 +48,44 @@ def test_bench_help_mentions_prefill_and_decode_backend_flags():
     assert "--decode-backend" in result.stdout
 
 
+def test_bench_help_mentions_include_sampling_flag():
+    result = subprocess.run(
+        ["./build/qw35_bench", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert "--include-sampling" in result.stdout
+
+
+def test_bench_help_mentions_llama_style_token_count_flags():
+    result = subprocess.run(
+        ["./build/qw35_bench", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert "--n-prompt" in result.stdout
+    assert "--n-gen" in result.stdout
+    assert "--n-depth" in result.stdout
+
+
+def test_bench_help_mentions_kv_cache_type_flags():
+    result = subprocess.run(
+        ["./build/qw35_bench", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert "--kv-type-k" in result.stdout
+    assert "--kv-type-v" in result.stdout
+    assert "-ctk" in result.stdout
+    assert "-ctv" in result.stdout
+
+
 def test_bench_runs_on_tiny_fixture():
     result = subprocess.run(
         [
@@ -72,8 +110,133 @@ def test_bench_runs_on_tiny_fixture():
     assert result.returncode == 0, result.stderr
     assert "bench:" in result.stdout
     assert "summary:" in result.stdout
+    assert "sample_s_avg=" in result.stdout
     assert "prefill_tok_s_avg=" in result.stdout
     assert "decode_tok_s_avg=" in result.stdout
+
+
+def test_make_bench_runs_benchmark_when_bench_args_are_provided():
+    result = subprocess.run(
+        [
+            "make",
+            "bench",
+            "BENCH_ARGS=--backend ref --model tests/fixtures/tiny_model.qw35 --prompt hello --max-new-tokens 0 --runs 1 --warmup 0",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "bench:" in result.stdout
+    assert "summary:" in result.stdout
+
+
+def test_make_bench_llama_apple_runs_two_llama_style_benchmarks():
+    result = subprocess.run(
+        [
+            "make",
+            "bench-llama-apple",
+            "LLAMA_BENCH_MODEL=tests/fixtures/tiny_model.qw35",
+            "LLAMA_BENCH_PREFILL_BACKEND=ref",
+            "LLAMA_BENCH_DECODE_BACKEND=ref",
+            "LLAMA_BENCH_THREADS=1",
+            "LLAMA_BENCH_PP=4",
+            "LLAMA_BENCH_TG=1",
+            "LLAMA_BENCH_DEPTH=4",
+            "LLAMA_BENCH_RUNS=1",
+            "LLAMA_BENCH_WARMUP=0",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "== pp4 ==" in result.stdout
+    assert "== tg1 @ d4 ==" in result.stdout
+    assert result.stdout.count("bench:") == 2
+    assert result.stdout.count("summary:") == 2
+
+
+def test_bench_runs_prompt_processing_with_synthetic_token_counts():
+    result = subprocess.run(
+        [
+            "./build/qw35_bench",
+            "--backend",
+            "ref",
+            "--n-prompt",
+            "4",
+            "--n-gen",
+            "0",
+            "--model",
+            "tests/fixtures/tiny_model.qw35",
+            "--runs",
+            "1",
+            "--warmup",
+            "0",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "prompt_tokens=4" in result.stdout
+    assert "decode_steps=0" in result.stdout
+
+
+def test_bench_runs_text_generation_with_prefilled_depth():
+    result = subprocess.run(
+        [
+            "./build/qw35_bench",
+            "--backend",
+            "ref",
+            "--n-depth",
+            "4",
+            "--n-gen",
+            "1",
+            "--model",
+            "tests/fixtures/tiny_model.qw35",
+            "--runs",
+            "1",
+            "--warmup",
+            "0",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "depth_tokens=4" in result.stdout
+    assert "decode_steps=1" in result.stdout
+
+
+def test_bench_runs_with_bf16_f16_kv_cache_types():
+    result = subprocess.run(
+        [
+            "./build/qw35_bench",
+            "--backend",
+            "ref",
+            "--n-depth",
+            "4",
+            "--n-gen",
+            "1",
+            "--kv-type-k",
+            "bf16",
+            "--kv-type-v",
+            "f16",
+            "--model",
+            "tests/fixtures/tiny_model.qw35",
+            "--runs",
+            "1",
+            "--warmup",
+            "0",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "depth_tokens=4" in result.stdout
+    assert "decode_steps=1" in result.stdout
 
 
 def test_bench_phase_backend_overrides_apply_after_backend_shortcut():
@@ -163,10 +326,77 @@ def test_bench_profile_json_contains_prefill_and_decode(tmp_path):
     assert data["selected_backend"] == "mixed"
     assert data["prefill_backend"] == "ref"
     assert data["decode_backend"] == "accelerate"
+    assert data["decode_includes_sampling"] is False
+    assert data["depth_tokens"] == 0
+    assert "sample_seconds" in data
     assert "prefill" in data
     assert "decode" in data
     assert "runtime" in data["prefill"]
     assert "backend" in data["decode"]
+
+
+def test_bench_profile_json_can_include_sampling(tmp_path):
+    out_path = tmp_path / "profile.json"
+    result = subprocess.run(
+        [
+            "./build/qw35_bench",
+            "--backend",
+            "ref",
+            "--include-sampling",
+            "--profile",
+            "--profile-json-out",
+            str(out_path),
+            "--model",
+            "tests/fixtures/tiny_model.qw35",
+            "--prompt",
+            "hello",
+            "--max-new-tokens",
+            "1",
+            "--runs",
+            "1",
+            "--warmup",
+            "0",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    data = json.loads(out_path.read_text(encoding="utf-8"))
+    assert data["decode_includes_sampling"] is True
+    assert "sample_seconds" in data
+
+
+def test_bench_profile_json_includes_llama_style_depth(tmp_path):
+    out_path = tmp_path / "profile.json"
+    result = subprocess.run(
+        [
+            "./build/qw35_bench",
+            "--backend",
+            "ref",
+            "--n-depth",
+            "4",
+            "--n-gen",
+            "1",
+            "--profile",
+            "--profile-json-out",
+            str(out_path),
+            "--model",
+            "tests/fixtures/tiny_model.qw35",
+            "--runs",
+            "1",
+            "--warmup",
+            "0",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    data = json.loads(out_path.read_text(encoding="utf-8"))
+    assert data["prompt_tokens"] == 0
+    assert data["depth_tokens"] == 4
+    assert data["decode_steps"] == 1
 
 
 def test_bench_runs_with_metal_backend_on_tiny_fixture():

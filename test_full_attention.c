@@ -36,6 +36,7 @@ int main(void) {
         0.02790361f, 0.69026023f,
     };
     float output[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float mixed_output[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     qw35_full_attention_layer_t layer = {
         .hidden_size = 2,
         .seq_len = 2,
@@ -53,6 +54,7 @@ int main(void) {
         .sin = sin,
     };
     qw35_kv_cache_t cache = {0};
+    qw35_kv_cache_t mixed_cache = {0};
 
     assert(qw35_kv_cache_init(&cache, 4, 1, 2) == QW35_OK);
     assert(qw35_full_attention_forward(&layer, &cache, input, output) == QW35_OK);
@@ -62,6 +64,21 @@ int main(void) {
     assert(fabsf(output[3] - expected[3]) < 1e-5f);
     assert(cache.length == 2);
 
+    assert(qw35_kv_cache_init_ex(
+               &mixed_cache,
+               4,
+               1,
+               2,
+               QW35_KV_CACHE_DTYPE_BF16,
+               QW35_KV_CACHE_DTYPE_F16) == QW35_OK);
+    assert(qw35_full_attention_forward(&layer, &mixed_cache, input, mixed_output) == QW35_OK);
+    assert(fabsf(mixed_output[0] - expected[0]) < 5e-3f);
+    assert(fabsf(mixed_output[1] - expected[1]) < 5e-3f);
+    assert(fabsf(mixed_output[2] - expected[2]) < 5e-3f);
+    assert(fabsf(mixed_output[3] - expected[3]) < 5e-3f);
+    assert(mixed_cache.length == 2);
+
     qw35_kv_cache_free(&cache);
+    qw35_kv_cache_free(&mixed_cache);
     return 0;
 }

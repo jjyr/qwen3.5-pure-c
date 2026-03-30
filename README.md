@@ -76,6 +76,8 @@ Useful CLI flags:
 - `--backend <name>`
 - `--prefill-backend <name>`
 - `--decode-backend <name>`
+- `-ctk, --kv-type-k <f32|f16|bf16>`
+- `-ctv, --kv-type-v <f32|f16|bf16>`
 - `--stream`
 
 For a pure C chat flow, pass `--chat`. The runtime wraps the prompt with the Qwen3.5 chat template in C, tokenizes it in C, and decodes generated text in C.
@@ -87,6 +89,10 @@ For throughput reporting, add `--stats`. Each turn prints `prompt_tokens`, `gene
 For runtime hotspot breakdowns, add `--profile`. The CLI and bench print separate `prefill` and `decode` summaries with high-level runtime buckets, backend op totals, and Metal copy/sync counters when the Metal backend is selected.
 
 For repeatable performance measurements, use `qw35_bench`. It runs warmup iterations, repeats the same prompt multiple times, and reports per-run plus aggregate `prefill`, `decode`, `wall`, and `tok/s` statistics. Build a release binary with `make MODE=release build` when collecting timings you want to compare across runs.
+
+By default, `qw35_bench` keeps sampling out of `decode_s` and `decode_tok_s` so backend comparisons stay stable. It reports sampling separately as `sample_s`. Pass `--include-sampling` to fold sampling back into the decode benchmark when you want an end-to-end decode rate.
+
+For `llama-bench`-style comparisons, `qw35_bench` also accepts synthetic token-count inputs: `--n-prompt` for measured prompt-processing tokens, `--n-gen` for generated tokens, and `--n-depth` for unmeasured prefilled context depth. This lets you compare `pp` and `tg` style runs without depending on tokenizer output or prompt text content.
 
 Example benchmark run:
 
@@ -102,7 +108,16 @@ Example benchmark run:
 
 Add `--profile --profile-json-out /tmp/qw35-profile.json` to emit a machine-readable JSON profile for the last measured run. The JSON includes `selected_backend`, `prefill_backend`, and `decode_backend` so mixed-policy runs stay explicit in saved artifacts.
 
+Examples that mirror `llama-bench` semantics:
+
+```bash
+./build/qw35_bench --model build/model-cache/Qwen3.5-2B-text.qw35 --backend accelerate --n-prompt 512 --n-gen 0 --runs 5 --warmup 1
+./build/qw35_bench --model build/model-cache/Qwen3.5-2B-text.qw35 --backend accelerate --n-depth 512 --n-gen 128 --runs 5 --warmup 1
+```
+
 The CLI and bench accept `--backend ref`, `--backend accelerate`, and `--backend metal`. `--backend` sets both phases to the same runtime, while `--prefill-backend` and `--decode-backend` let you route prompt prefill and token decode separately. When the two phases differ, `qw35_bench` prints `backend=mixed` and records the per-phase backend names alongside the profile output.
+
+The CLI and bench also accept llama.cpp-style KV cache type flags: `-ctk/--kv-type-k` for K-cache storage and `-ctv/--kv-type-v` for V-cache storage. The default remains `f32/f32` for compatibility, and mixed settings such as `--kv-type-k bf16 --kv-type-v f16` are supported.
 
 `metal` is currently a hybrid backend. It keeps reused projection weights resident in cached `MTLBuffer`s, reuses staging buffers across calls, and now auto-dispatches `gemm_f32_nt`: wide batch projections that benchmark well on this machine stay on Metal/MPS, while short or medium shapes fall back to `Accelerate`. `gemv_f32` also stays on `Accelerate` by default because profiling showed the synchronous Metal path was dominated by GPU wait time in decode. The backend is still hybrid: many attention, normalization, softmax, and recurrent-state ops remain on CPU / `Accelerate`, and outputs are still copied back to CPU for the rest of the runtime.
 

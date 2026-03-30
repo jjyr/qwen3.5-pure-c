@@ -3,3 +3,4 @@ build/
 .tooling/
 /docs/plans
 /docs/brainstorms
+tests/python/__pycache__/

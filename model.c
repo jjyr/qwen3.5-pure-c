@@ -465,11 +465,13 @@ qw35_status_t qw35_model_forward(
 
             full.seq_len = count;
             if (session->full_caches[layer_index].capacity == 0U &&
-                qw35_kv_cache_init(
+                qw35_kv_cache_init_ex(
                     &session->full_caches[layer_index],
                     count,
                     full.num_key_value_heads,
-                    full.head_dim) != QW35_OK) {
+                    full.head_dim,
+                    session->kv_key_dtype,
+                    session->kv_value_dtype) != QW35_OK) {
                 return QW35_ERR_INVALID_ARGUMENT;
             }
 

@@ -112,6 +112,8 @@ qw35_status_t qw35_session_open_with_backend_plan(
     memset(out, 0, sizeof(*out));
     out->profile.phase = QW35_PROFILE_PHASE_NONE;
     out->backend_plan = *backend_plan;
+    out->kv_key_dtype = QW35_KV_CACHE_DTYPE_F32;
+    out->kv_value_dtype = QW35_KV_CACHE_DTYPE_F32;
     if (qw35_model_load(model_path, &out->model, &out->tokenizer) != QW35_OK) {
         return QW35_ERR_INVALID_ARGUMENT;
     }
@@ -155,6 +157,24 @@ qw35_status_t qw35_session_set_phase_backend(
     }
 
     return qw35_session_apply_backend_kind(session, backend_kind);
+}
+
+qw35_status_t qw35_session_set_kv_cache_dtype(
+    qw35_session_t *session,
+    qw35_kv_cache_dtype_t key_dtype,
+    qw35_kv_cache_dtype_t value_dtype) {
+    if (session == NULL ||
+        qw35_kv_cache_dtype_size(key_dtype) == 0U ||
+        qw35_kv_cache_dtype_size(value_dtype) == 0U) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (session->history_len != 0U || session->position != 0U) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+
+    session->kv_key_dtype = key_dtype;
+    session->kv_value_dtype = value_dtype;
+    return QW35_OK;
 }
 
 qw35_status_t qw35_session_prefill_ids(qw35_session_t *session, const int *ids, size_t count) {
@@ -237,31 +257,47 @@ qw35_status_t qw35_session_prepare_generation(qw35_session_t *session, size_t ma
     return QW35_OK;
 }
 
-int qw35_session_decode_next(qw35_session_t *session) {
-    int next_token;
-
+int qw35_session_sample_next_token(const qw35_session_t *session) {
     if (session == NULL || !session->has_logits) {
         return -1;
     }
 
-    next_token = qw35_sample_greedy(session->last_logits, session->last_logits_count);
-    if (next_token < 0 || qw35_session_reserve(session, 1U) != QW35_OK) {
-        return -1;
+    return qw35_sample_greedy(session->last_logits, session->last_logits_count);
+}
+
+qw35_status_t qw35_session_decode_token(qw35_session_t *session, int next_token) {
+    if (session == NULL || !session->has_logits || next_token < 0) {
+        return QW35_ERR_INVALID_ARGUMENT;
+    }
+    if (qw35_session_reserve(session, 1U) != QW35_OK) {
+        return QW35_ERR_INVALID_ARGUMENT;
     }
     if (qw35_session_set_phase_backend(session, QW35_PROFILE_PHASE_DECODE) != QW35_OK) {
-        return -1;
+        return QW35_ERR_INVALID_ARGUMENT;
     }
 
     qw35_profile_set_phase(&session->profile, QW35_PROFILE_PHASE_DECODE);
     if (qw35_model_forward(&session->model, session, &next_token, 1U) != QW35_OK) {
         qw35_profile_set_phase(&session->profile, QW35_PROFILE_PHASE_NONE);
-        return -1;
+        return QW35_ERR_INVALID_ARGUMENT;
     }
     qw35_profile_set_phase(&session->profile, QW35_PROFILE_PHASE_NONE);
 
     session->history_ids[session->history_len++] = next_token;
     session->last_token = next_token;
     session->has_last_token = 1;
+    return QW35_OK;
+}
+
+int qw35_session_decode_next(qw35_session_t *session) {
+    int next_token = qw35_session_sample_next_token(session);
+
+    if (next_token < 0) {
+        return -1;
+    }
+    if (qw35_session_decode_token(session, next_token) != QW35_OK) {
+        return -1;
+    }
     return next_token;
 }
 

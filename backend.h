@@ -1,6 +1,7 @@
 #ifndef QW35_BACKEND_H
 #define QW35_BACKEND_H
 
+#include "cache.h"
 #include "profile.h"
 #include "qw35.h"
 
@@ -23,7 +24,20 @@ typedef void (*qw35_backend_destroy_fn)(struct qw35_backend_s *backend);
 
 typedef struct qw35_backend_vtable_s {
     float (*dot_f32)(const qw35_backend_t *backend, const float *x, const float *y, size_t n);
+    float (*dot_f16bf16_f32)(
+        const qw35_backend_t *backend,
+        const float *x,
+        const void *y,
+        qw35_kv_cache_dtype_t y_dtype,
+        size_t n);
     void (*axpy_f32)(const qw35_backend_t *backend, float alpha, const float *x, float *y, size_t n);
+    void (*axpy_f16bf16_f32)(
+        const qw35_backend_t *backend,
+        float alpha,
+        const void *x,
+        qw35_kv_cache_dtype_t x_dtype,
+        float *y,
+        size_t n);
     void (*mul_f32)(const qw35_backend_t *backend, const float *x, const float *y, float *out, size_t n);
     void (*scale_f32)(const qw35_backend_t *backend, const float *x, float alpha, float *out, size_t n);
     void (*gemv_f32)(const qw35_backend_t *backend, const float *a, const float *x, float *y, size_t m, size_t k);
