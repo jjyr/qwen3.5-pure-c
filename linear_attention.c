@@ -94,24 +94,21 @@ static void qw35_l2norm_inplace(const qw35_backend_t *backend, float *x, size_t 
 
 static void qw35_rmsnorm_gated_inplace(
     const qw35_backend_t *backend, float *x, const float *weight, const float *gate, size_t n) {
-    float variance = 0.0f;
+    float sumsq = 0.0f;
+    float variance;
     float inv_rms;
     size_t offset = 0U;
     size_t i;
 
-    for (i = 0; i < n; ++i) {
-        variance += x[i] * x[i];
-    }
-    variance /= (float)n;
-    inv_rms = 1.0f / sqrtf(variance + 1e-6f);
-
-    if (backend != NULL && backend->ops.scale_f32 != NULL) {
-        backend->ops.scale_f32(backend, x, inv_rms, x, n);
+    if (backend != NULL && backend->ops.dot_f32 != NULL) {
+        sumsq = backend->ops.dot_f32(backend, x, x, n);
     } else {
         for (i = 0; i < n; ++i) {
-            x[i] *= inv_rms;
+            sumsq += x[i] * x[i];
         }
     }
+    variance = sumsq / (float)n;
+    inv_rms = 1.0f / sqrtf(variance + 1e-6f);
 
     while (offset < n) {
         float gate_buf[256];
@@ -128,14 +125,9 @@ static void qw35_rmsnorm_gated_inplace(
                 gate_buf[i] = qw35_silu_scalar(gate_buf[i]);
             }
         }
-        if (backend != NULL && backend->ops.mul_f32 != NULL) {
-            backend->ops.mul_f32(backend, x + offset, gate_buf, x + offset, count);
-            backend->ops.mul_f32(backend, x + offset, weight + offset, x + offset, count);
-        } else {
-            for (i = 0; i < count; ++i) {
-                x[offset + i] *= gate_buf[i];
-                x[offset + i] *= weight[offset + i];
-            }
+        for (i = 0; i < count; ++i) {
+            size_t index = offset + i;
+            x[index] = x[index] * inv_rms * weight[index] * gate_buf[i];
         }
         offset += count;
     }

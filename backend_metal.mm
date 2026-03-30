@@ -65,6 +65,9 @@ extern "C" bool qw35_backend_metal_use_gemm_nt(size_t m, size_t n, size_t k) {
     if (k > SIZE_MAX / 3U) {
         return false;
     }
+    if (m >= 512U && n >= 1024U && k >= 1024U) {
+        return true;
+    }
     return n >= 3U * k;
 }
 

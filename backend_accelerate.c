@@ -278,12 +278,30 @@ static void qw35_accelerate_silu_f32(
     const float *x,
     float *out,
     size_t n) {
-    size_t i;
+    enum { QW35_SILU_CHUNK = 1024 };
+    float exp_buf[QW35_SILU_CHUNK];
+    size_t offset = 0U;
     double start_time = qw35_backend_profile_start(backend);
     (void)backend;
 
-    for (i = 0; i < n; ++i) {
-        out[i] = x[i] / (1.0f + expf(-x[i]));
+    while (offset < n) {
+        int count_i;
+        size_t i;
+        size_t count = n - offset;
+
+        if (count > QW35_SILU_CHUNK) {
+            count = QW35_SILU_CHUNK;
+        }
+        for (i = 0; i < count; ++i) {
+            exp_buf[i] = -x[offset + i];
+        }
+        count_i = (int)count;
+        vvexpf(exp_buf, exp_buf, &count_i);
+        for (i = 0; i < count; ++i) {
+            float value = x[offset + i];
+            out[offset + i] = value / (1.0f + exp_buf[i]);
+        }
+        offset += count;
     }
     qw35_backend_profile_finish(backend, QW35_PROFILE_BACKEND_SILU, start_time);
 }
@@ -418,6 +436,10 @@ qw35_status_t qw35_backend_parity_check(void) {
     float acc_norm[3] = {0};
     float ref_softmax[3] = {0};
     float acc_softmax[3] = {0};
+    float ref_silu[4] = {0};
+    float acc_silu[4] = {0};
+    float silu_inplace[4] = {-3.0f, -0.5f, 0.5f, 3.0f};
+    const float silu_input[4] = {-3.0f, -0.5f, 0.5f, 3.0f};
     qw35_backend_t ref_backend = {0};
     qw35_backend_t acc_backend = {0};
     size_t i;
@@ -473,12 +495,21 @@ qw35_status_t qw35_backend_parity_check(void) {
     acc_backend.ops.rmsnorm_f32(&acc_backend, dot_x, weight, 3, 1e-6f, acc_norm);
     ref_backend.ops.softmax_f32(&ref_backend, logits, ref_softmax, 3);
     acc_backend.ops.softmax_f32(&acc_backend, logits, acc_softmax, 3);
+    ref_backend.ops.silu_f32(&ref_backend, silu_input, ref_silu, 4);
+    acc_backend.ops.silu_f32(&acc_backend, silu_input, acc_silu, 4);
+    acc_backend.ops.silu_f32(&acc_backend, silu_inplace, silu_inplace, 4);
     for (i = 0; i < 3; ++i) {
         if (fabsf(ref_add[i] - acc_add[i]) > 1e-5f ||
             fabsf(ref_mul[i] - acc_mul[i]) > 1e-5f ||
             fabsf(ref_scale[i] - acc_scale[i]) > 1e-5f ||
             fabsf(ref_norm[i] - acc_norm[i]) > 1e-5f ||
             fabsf(ref_softmax[i] - acc_softmax[i]) > 1e-5f) {
+            return QW35_ERR_INVALID_ARGUMENT;
+        }
+    }
+    for (i = 0; i < 4; ++i) {
+        if (fabsf(ref_silu[i] - acc_silu[i]) > 1e-5f ||
+            fabsf(ref_silu[i] - silu_inplace[i]) > 1e-5f) {
             return QW35_ERR_INVALID_ARGUMENT;
         }
     }
